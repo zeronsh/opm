@@ -218,7 +218,10 @@ Snapshot_File :: struct {
 
 // repo_export writes the tree of `commit` (optionally a subdirectory) into
 // `dest` and returns its content hash.
-repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (hash: string, ok: bool) {
+// `scratch` holds the temporary object list; it must not be inside `dest`
+// (on Windows, a concurrently spawned git process may inherit the list's
+// handle, which would block renaming `dest`).
+repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string, scratch: string) -> (hash: string, ok: bool) {
 	treeish := subdir == "" ? strings.concatenate({commit, "^{tree}"}, context.temp_allocator) : fmt.tprintf("%s:%s", commit, subdir)
 	res, rok := git(r.dir, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", treeish)
 	if !rok || res.code != 0 {
@@ -270,7 +273,7 @@ repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (
 		list := strings.builder_make()
 		for f in files do fmt.sbprintf(&list, "%s\n", f.oid)
 		os.make_directory_all(dest)
-		list_path := join(dest, ".opm-oids")
+		list_path := join(scratch, fmt.tprintf("oids-%s", random_suffix()))
 		if os.write_entire_file(list_path, strings.to_string(list)) != nil {
 			errorf("cannot write %s", list_path)
 			return "", false

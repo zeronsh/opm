@@ -230,7 +230,7 @@ cache_install :: proc(c: ^Cache, r: ^Repo, commit, subdir, expected_hash: string
 	}
 	tmp := join(c.tmp, fmt.tprintf("x-%s", random_suffix()))
 	content := join(tmp, "content")
-	h, eok := repo_export(r, commit, subdir, content)
+	h, eok := repo_export(r, commit, subdir, content, c.tmp)
 	if !eok {
 		safe_remove_all(tmp)
 		return "", false
@@ -241,13 +241,13 @@ cache_install :: proc(c: ^Cache, r: ^Repo, commit, subdir, expected_hash: string
 		return "", false
 	}
 	name := snapshot_package_name(content, module)
-	if os.rename(content, join(tmp, name)) != nil {
+	if !rename_dir(content, join(tmp, name)) {
 		safe_remove_all(tmp)
 		errorf("cannot stage %s", module)
 		return "", false
 	}
 	final := object_dir(c, h)
-	if err := os.rename(tmp, final); err != nil {
+	if !rename_dir(tmp, final) {
 		// Another process installed the same object concurrently (or the same
 		// content exists under another name): keep whatever is there.
 		if !dir_exists(join(final, name)) {
@@ -255,7 +255,7 @@ cache_install :: proc(c: ^Cache, r: ^Repo, commit, subdir, expected_hash: string
 		}
 		safe_remove_all(tmp)
 		if !dir_exists(final) {
-			errorf("cannot install %s into the cache: %v", module, err)
+			errorf("cannot install %s into the cache", module)
 			return "", false
 		}
 	}

@@ -290,6 +290,20 @@ random_suffix :: proc() -> string {
 	return fmt.aprintf("%d-%x-%d", os.get_pid(), time.time_to_unix_nano(t), n)
 }
 
+// rename_dir renames a directory. On Windows a rename fails while any handle
+// inside is open (antivirus scanners, indexers, a child process that briefly
+// inherited a handle), so retry for a short while before giving up. It does
+// not retry when the destination already exists.
+rename_dir :: proc(from, to: string) -> bool {
+	for attempt in 0 ..< 20 {
+		if os.rename(from, to) == nil do return true
+		when ODIN_OS != .Windows do return false
+		if file_exists(to) do return false
+		time.sleep(time.Duration(25 * (attempt + 1)) * time.Millisecond)
+	}
+	return false
+}
+
 // write_file_atomic writes via a temp file + rename, so readers never see a
 // partially written file.
 write_file_atomic :: proc(p: string, data: string) -> bool {

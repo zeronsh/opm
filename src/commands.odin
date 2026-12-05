@@ -831,7 +831,7 @@ cmd_verify :: proc(args: []string) -> int {
 				}
 			}
 			tmp := join(p.cache.tmp, fmt.tprintf("verify-%s", random_suffix()))
-			h, eok := repo_export(repo, pkg.commit, pkg.subdir, tmp)
+			h, eok := repo_export(repo, pkg.commit, pkg.subdir, tmp, p.cache.tmp)
 			safe_remove_all(tmp)
 			if !eok || h != pkg.hash {
 				errorf("%s: commit %s does not reproduce the locked hash (%s != %s)", pkg.module, short_commit(pkg.commit), h, pkg.hash)

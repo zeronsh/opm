@@ -310,9 +310,9 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 	for name in ([]string{"pkg", "libs"}) {
 		dst := join(p.opm_dir, name)
 		old := join(p.opm_dir, fmt.tprintf("old-%s-%s", name, random_suffix()))
-		if file_exists(dst) || is_link(dst) do os.rename(dst, old)
-		if err := os.rename(join(stage, name), dst); err != nil {
-			errorf("cannot update %s: %v", dst, err)
+		if file_exists(dst) || is_link(dst) do rename_dir(dst, old)
+		if !rename_dir(join(stage, name), dst) {
+			errorf("cannot update %s", dst)
 			return false
 		}
 		safe_remove_all(old)
