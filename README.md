@@ -21,7 +21,39 @@ import "pkg:github.com/laytan/odin-http"     // canonical path (libraries)
 
 ## Install
 
-Requirements: the Odin compiler and `git` on `PATH`.
+opm needs `git` and the [Odin compiler](https://odin-lang.org/docs/install/) on `PATH`.
+
+**macOS / Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zeronsh/opm/main/install.sh | sh
+```
+
+Installs to `~/.local/bin/opm` (override with `OPM_INSTALL_DIR=/usr/local/bin`; pin a
+release with `OPM_VERSION=v0.1.0`).
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/zeronsh/opm/main/install.ps1 | iex
+```
+
+Installs to `%LOCALAPPDATA%\opm\bin\opm.exe` and adds it to your user `PATH`.
+
+**Updating**
+
+```console
+$ opm upgrade --check     # is there a newer release?
+$ opm upgrade             # replace opm with the latest release
+$ opm upgrade v0.1.0      # install a specific release
+```
+
+Both the installers and `opm upgrade` download prebuilt binaries from
+[GitHub releases](https://github.com/zeronsh/opm/releases) and verify them against the
+release's `checksums.txt` (sha256) before running or installing anything. Re-running the
+installer also updates.
+
+**From source**
 
 ```console
 $ git clone https://github.com/zeronsh/opm && cd opm
@@ -106,6 +138,7 @@ Aliases come from local packages only: the root, workspace members, and path or 
 | `opm vendor [--remove]` | Copy locked sources into `opm_vendor/` (commit it for hermetic builds) |
 | `opm verify [--git]` | Re-hash cached sources against `odin.lock`. `--git` also re-derives every hash from its commit. |
 | `opm gc [--dry-run] [--now] [--git]` | Delete cache objects no registered project uses |
+| `opm upgrade [version] [--check]` | Update opm itself to the latest (or given) release |
 
 Global options: `-q`, `-v` (shows every git invocation), `-C <dir>`. Environment: `ODIN` (compiler executable), `OPM_CACHE` (cache directory).
 
@@ -216,7 +249,12 @@ If an input changed, opm falls back to the slow path: it re-checks the lockfile'
 $ ./build.sh
 $ odin test tests/unit -define:ODIN_TEST_TRACK_MEMORY=false
 $ tests/e2e.sh    # needs git + odin; builds real projects against local git fixtures
+$ tests/install_test.sh   # install.sh + `opm upgrade` against a local fake release server
 ```
+
+Releasing opm: push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds
+`opm-{macos,linux}-{amd64,arm64}` and `opm-windows-amd64.exe` with the version stamped in,
+then publishes them with a `checksums.txt` as a GitHub release.
 
 `tests/e2e.sh` serves fixture repositories under real-looking `https://git.test/...` URLs using `url.insteadOf`. It covers MVS, monorepos, offline builds, shared caches, lockfile reproducibility on a fresh cache, branch pinning, updates, conflicts, cycles, path-traversal attempts, links, tamper detection, vendoring, workspaces, gc and concurrent installs.
 

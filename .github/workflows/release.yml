@@ -1,0 +1,91 @@
+name: Release
+
+# Push a tag like v0.1.0 to build and publish binaries. The installers
+# (install.sh / install.ps1) and `opm upgrade` download these assets and
+# verify them against checksums.txt.
+#
+# workflow_dispatch builds the binaries without publishing (dry run).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, asset: opm-linux-amd64 }
+          - { runner: ubuntu-22.04-arm, asset: opm-linux-arm64 }
+          - { runner: macos-latest, asset: opm-macos-arm64 }
+          - { runner: macos-latest, asset: opm-macos-amd64, target: darwin_amd64 }
+          - { runner: windows-latest, asset: opm-windows-amd64.exe }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: latest
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="dev-${GITHUB_SHA::7}"; fi
+          flags=(-o:speed -vet-unused "-define:OPM_VERSION=$version" "-out:dist/$ASSET")
+          [ -n "$TARGET" ] && flags+=("-target:$TARGET")
+          mkdir -p dist
+          odin build src "${flags[@]}"
+      - name: Smoke test
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          file "dist/$ASSET" || true
+          if [ -n "$TARGET" ]; then
+            # Cross-compiled; runs under Rosetta when available.
+            arch -x86_64 "dist/$ASSET" --version || echo "skipped: cannot run x86_64 binaries here"
+            exit 0
+          fi
+          "dist/$ASSET" --version
+          mkdir -p "$RUNNER_TEMP/smoke" && cd "$RUNNER_TEMP/smoke"
+          "$GITHUB_WORKSPACE/dist/$ASSET" init
+          "$GITHUB_WORKSPACE/dist/$ASSET" sync
+          "$GITHUB_WORKSPACE/dist/$ASSET" build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum opm-* > checksums.txt
+          cat checksums.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes \
+            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)

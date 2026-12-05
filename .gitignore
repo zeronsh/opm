@@ -4,3 +4,6 @@
 *.pdb
 .opm/
 /tests/.work/
+/tests/.work-win/
+/tests/.work-install/
+/dist/

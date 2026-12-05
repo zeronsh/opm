@@ -3,7 +3,8 @@ package opm
 import "core:fmt"
 import "core:os"
 
-VERSION :: "0.1.0"
+// Release builds pass -define:OPM_VERSION=vX.Y.Z (see .github/workflows/release.yml).
+VERSION :: #config(OPM_VERSION, "dev")
 
 USAGE :: `opm — the Odin package manager
 
@@ -38,6 +39,7 @@ Tooling
   vendor [--remove]           Copy locked sources into opm_vendor/
   verify [--git]              Verify cached sources against odin.lock
   gc [--dry-run] [--git]      Delete cache entries no project uses
+  upgrade [version] [--check] Update opm itself to the latest (or given) release
 
 Global options
   -q, --quiet    -v, --verbose    -C <dir>    --version
@@ -45,6 +47,8 @@ Global options
 Environment
   ODIN        compiler executable (default: odin)
   OPM_CACHE   cache directory (default: ~/.cache/opm)
+
+Install / update: https://github.com/zeronsh/opm#install
 `
 
 main :: proc() {
@@ -118,6 +122,8 @@ main :: proc() {
 		fmt.print(USAGE)
 	case "version", "--version", "-V":
 		fmt.printf("opm %s\n", VERSION)
+	case "upgrade", "self-update":
+		code = cmd_upgrade(rest)
 	case:
 		errorf("unknown command %q", cmd)
 		fmt.eprintln("run `opm help` for usage")

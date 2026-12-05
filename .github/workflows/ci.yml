@@ -26,6 +26,9 @@ jobs:
       - name: End-to-end tests
         if: runner.os != 'Windows'
         run: tests/e2e.sh
+      - name: Install / upgrade tests
+        if: runner.os != 'Windows'
+        run: tests/install_test.sh
       - name: Windows smoke test
         if: runner.os == 'Windows'
         shell: pwsh
