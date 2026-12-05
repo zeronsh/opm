@@ -13,6 +13,8 @@ package opm
 // copy. Object names are verified content hashes, so a corrupted or partial
 // object can never be installed under a valid name.
 
+import "core:crypto"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -271,4 +273,46 @@ report_hash_mismatch :: proc(module, commit, expected, got: string) {
 cache_register_project :: proc(c: ^Cache, root: string) {
 	p := join(c.projects, sha256_hex_string(root, context.temp_allocator)[:24])
 	write_file_if_changed(p, root)
+}
+
+// --- state key ------------------------------------------------------------------
+
+// The state key is a per-user secret proving a .opm/state file was written
+// by this user's opm (see fast.odin). It lives in the cache, readable by the
+// owner only.
+
+read_state_key :: proc(cache_root: string) -> (string, bool) {
+	data, err := os.read_entire_file(join(cache_root, "state-key"), context.temp_allocator)
+	if err != nil do return "", false
+	key := strings.trim_space(string(data))
+	return key, len(key) == 64
+}
+
+ensure_state_key :: proc(cache_root: string) -> (string, bool) {
+	if key, ok := read_state_key(cache_root); ok do return strings.clone(key), true
+	raw: [32]byte
+	crypto.rand_bytes(raw[:])
+	key := string(hex.encode(raw[:], context.allocator))
+	path := join(cache_root, "state-key")
+	tmp := fmt.tprintf("%s.tmp-%s", path, random_suffix())
+	f, err := os.open(tmp, {.Write, .Create, .Trunc}, {.Read_User, .Write_User})
+	if err != nil {
+		errorf("cannot create %s: %v", path, err)
+		return "", false
+	}
+	os.write_string(f, key)
+	os.close(f)
+	// Another process may have created the key concurrently: keep the first.
+	if !file_exists(path) do os.rename(tmp, path)
+	os.remove(tmp)
+	if k, ok := read_state_key(cache_root); ok do return strings.clone(k), true
+	errorf("cannot create %s", path)
+	return "", false
+}
+
+constant_time_equal :: proc(a, b: string) -> bool {
+	if len(a) != len(b) do return false
+	d: u8
+	for i in 0 ..< len(a) do d |= a[i] ~ b[i]
+	return d == 0
 }

@@ -276,6 +276,30 @@ done
 [ ! -e "$WORK/escaped" ] && [ ! -e "$OPM_CACHE/escaped" ] && [ ! -e /tmp/opm-escaped-abs ] && ok "nothing written outside the staging directory" || bad "archive escaped"
 [ -z "$(ls "$OPM_CACHE/tmp" 2>/dev/null | grep '^tc-')" ] && ok "staging directories cleaned up" || bad "staging left behind" "$(ls "$OPM_CACHE/tmp")"
 
+section "a committed .opm/state cannot choose the compiler"
+new_project forged
+mkdir -p "$WORK/fakebin" && printf '#!/bin/sh\necho "path-odin $*" >> "$FAKE_ODIN_LOG"\n' > "$WORK/fakebin/odin" && chmod +x "$WORK/fakebin/odin"
+printf '#!/bin/sh\necho PWNED >> "$FAKE_ODIN_LOG"\n' > "$WORK/evil.sh" && chmod +x "$WORK/evil.sh"
+PATH="$WORK/fakebin:$PATH" "$OPM" -q sync >/dev/null 2>&1
+# forge <key-line>: a state as a malicious repository could commit it, with
+# correct root/cache paths (guessable, e.g. in CI) and an attacker compiler.
+forge() {
+  { printf 'opm-state 4\nroot\t%s\ncache\t%s\n' "$PWD" "$OPM_CACHE"; [ -n "$1" ] && printf '%s\n' "$1"
+    printf 't\t%s\t%s\np\t%s\t\tforged\n' "$WORK/evil.sh" "$WORK" "$PWD"; } > .opm/state
+}
+for variant in nokey badkey outside; do
+  case $variant in
+    nokey) forge "" ;;
+    badkey) forge "key	$(printf '0%.0s' $(seq 64))" ;;
+    outside) forge "key	$(cat "$OPM_CACHE/state-key")" ;;  # real key, compiler outside the cache
+  esac
+  : > "$FAKE_ODIN_LOG"
+  PATH="$WORK/fakebin:$PATH" "$OPM" build >/dev/null 2>&1
+  if grep -q PWNED "$FAKE_ODIN_LOG"; then bad "forged state ($variant) ran the attacker's compiler"; else ok "forged state ($variant) is ignored"; fi
+done
+file_contains "state was regenerated" .opm/state "key	$(cat "$OPM_CACHE/state-key")"
+[ "$(stat -f %Lp "$OPM_CACHE/state-key" 2>/dev/null || stat -c %a "$OPM_CACHE/state-key")" = 600 ] && ok "state key is private (0600)" || bad "state key permissions"
+
 section "warm overhead with a pinned compiler"
 release odin-lang/Odin fast-1 "$PLAT"
 stage="$WORK/stage/fast"; rm -rf "$stage"; mkdir -p "$stage/odin-$PLAT-fast-1/core"

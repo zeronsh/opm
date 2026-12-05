@@ -335,7 +335,7 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 
 // --- warm-build state -------------------------------------------------------------
 
-STATE_MAGIC :: "opm-state 3"
+STATE_MAGIC :: "opm-state 4"
 
 fingerprint_line :: proc(b: ^strings.Builder, path: string) {
 	fmt.sbprintf(b, "f\t%s\t%s\n", recorded_fingerprint(path), path)
@@ -347,6 +347,9 @@ write_state :: proc(p: ^Project, g: ^Lock, cols: []Collection_Entry, targets: []
 	strings.write_byte(&b, '\n')
 	fmt.sbprintf(&b, "root\t%s\n", p.root)
 	fmt.sbprintf(&b, "cache\t%s\n", p.cache.root)
+	key, kok := ensure_state_key(p.cache.root)
+	if !kok do return false
+	fmt.sbprintf(&b, "key\t%s\n", key)
 	// Inputs whose change requires the slow path.
 	fingerprint_line(&b, join(p.root, MANIFEST_FILE))
 	fingerprint_line(&b, join(p.root, LOCK_FILE))

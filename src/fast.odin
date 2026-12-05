@@ -5,7 +5,11 @@ package opm
 // It reads .opm/state (written by the slow path), validates the recorded
 // fingerprints (size + mtime of odin.toml, odin.lock, links, member and path
 // manifests) and the existence of every linked source directory and of the
-// pinned compiler, then exec()s the compiler. No TOML parsing, no hashing, no git, no network.
+// pinned compiler, then exec()s the compiler.
+//
+// The state decides which executable runs, so it is only trusted if it
+// carries this user's secret state key (<cache>/state-key): a .opm/state
+// committed to a repository can never be used. No TOML parsing, no hashing, no git, no network.
 
 import "core:os"
 import "core:strconv"
@@ -56,6 +60,8 @@ fast_prepare :: proc(cmd: string, args: []string) -> (argv: []string, ok: bool) 
 parse_state :: proc(text: string, dir: string) -> (st: State, ok: bool) {
 	rest := text
 	first := true
+	root := cache_root()
+	keyed := false
 	for line in strings.split_lines_iterator(&rest) {
 		if first {
 			if line != STATE_MAGIC do return st, false
@@ -98,11 +104,17 @@ parse_state :: proc(text: string, dir: string) -> (st: State, ok: bool) {
 			sep := strings.index_byte(val, '\t')
 			if sep < 0 do return st, false
 			st.odin, st.odin_root = val[:sep], val[sep + 1:]
+			// A pinned compiler always lives in this cache's toolchain store.
+			if !strings.has_prefix(st.odin, join(root, "toolchains")) || strings.contains(st.odin, "..") do return st, false
 		case "cache":
-			if val != cache_root() do return st, false
+			if val != root do return st, false
+		case "key":
+			key, kok := read_state_key(root)
+			if !kok || len(val) != len(key) || !constant_time_equal(val, key) do return st, false
+			keyed = true
 		}
 	}
-	return st, !first && st.root != ""
+	return st, !first && keyed && st.root != ""
 }
 
 // compiler_path: $ODIN overrides everything (including a pinned toolchain).

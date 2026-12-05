@@ -303,6 +303,7 @@ Private repositories work through your existing git setup: SSH keys, `ssh-agent`
 - **Path safety.** Manifest `subdir`, `path` and `[collections]` values, module paths, lockfile entries and git tree entries are validated: no `..`, no absolute paths, no drive letters, no Windows device names in module paths, no case-colliding files. Symlinks inside packages are materialised as plain files. Cleanup never follows symlinks or junctions.
 - **Strict remote manifests.** Remote packages cannot declare path dependencies or overrides.
 - **Credentials.** URLs are redacted in all output. `GITHUB_TOKEN` is passed to curl through a private header file, never on a command line, and only to `api.github.com`.
+- **Generated state is authenticated.** `.opm/state` decides which compiler the warm path runs, so it must carry a per-user secret key stored in the cache (`state-key`, mode 0600). A state file committed to a repository is ignored, and a pinned compiler must live in the cache's toolchain store.
 - **Compilers.** Only the root project picks a compiler, non-official sources need explicit trust, and archives are checksum-verified and safely extracted (see *Toolchains*).
 
 ## Performance
