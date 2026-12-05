@@ -352,6 +352,41 @@ fails "same alias for two modules is an error" "$OPM" sync
 contains "explains alias conflict" 'import alias "zgx" refers to two different modules'
 printf '[package]\nname = "extra"\n' > libs/extra/odin.toml
 
+section "review regressions"
+cd "$WORK/app"
+# A transitive manifest must not be able to hijack another module.
+repo hijack; lib_toml hijack 'zgx2 = { git = "https://git.test/acme/rivet", module = "git.test/acme/zgx", version = "v1.0.0" }'; printf 'package hijack\n' > h.odin; commit c1 v0.1.0
+cd "$WORK/app"
+fails "remote module identity claim rejected" "$OPM" add git.test/acme/hijack@v0.1.0
+contains "explains module restriction" "only allowed in local packages"
+# Verbose output never shows credentials.
+cp odin.toml "$WORK/toml.bak"
+printf 'cred = { git = "https://user:s3cret@git.test/acme/plain", version = "v0.1.0" }\n' >> odin.toml
+OUT="$("$OPM" -v sync 2>&1)"
+not_contains "no password in verbose output" "s3cret"
+if grep -q s3cret odin.lock; then bad "password written to lock"; else ok "password stripped from lock"; fi
+cp "$WORK/toml.bak" odin.toml; "$OPM" -q sync
+# Overriding a module to a fork must not reuse the upstream locked commit.
+git clone -q "$REMOTE/acme/zgx" "$REMOTE/acme/zgx-fork"
+(cd "$REMOTE/acme/zgx-fork" && sed -i.bak 's/zgx 0.3.1/zgx FORK/' zgx.odin && rm zgx.odin.bak && git commit -qam fork && git tag -f v0.3.1 >/dev/null)
+printf '\n[overrides]\nzgx = { git = "https://git.test/acme/zgx-fork", version = "v0.3.1" }\n' >> odin.toml
+run "override to a fork re-resolves" "$OPM" run
+contains "fork sources used despite lock floor" "zgx FORK"
+cp "$WORK/toml.bak" odin.toml
+run "back to upstream" "$OPM" run
+contains "upstream again" "zgx 0.3.1"
+# A committed .opm symlink is refused, and nothing outside the project is touched.
+mkdir -p "$WORK/victim/pkg" && echo keep > "$WORK/victim/pkg/important.txt"
+mkdir -p "$WORK/symproj/src" && cp odin.toml odin.lock "$WORK/symproj/" && cp src/main.odin "$WORK/symproj/src/"
+ln -s "$WORK/victim" "$WORK/symproj/.opm"
+cd "$WORK/symproj"
+fails "symlinked .opm refused" "$OPM" sync
+[ -f "$WORK/victim/pkg/important.txt" ] && ok "symlink target untouched" || bad "files deleted through .opm symlink"
+cd "$WORK/app"
+# Changing OPM_CACHE invalidates the warm state.
+OUT="$(OPM_CACHE="$WORK/cache5" ODIN=/usr/bin/true "$OPM" build 2>&1)"
+contains "new cache triggers install" "Installed"
+
 section "gc"
 mkdir -p "$WORK/tmpproj" && cd "$WORK/tmpproj" && "$OPM" -q init >/dev/null 2>&1
 "$OPM" -q add git.test/acme/rivet@v1.0.0 >/dev/null 2>&1

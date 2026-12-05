@@ -23,8 +23,21 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 	p.cache.offline = opts.offline
 	if !cache_ensure_dirs(p.cache) do return {}, false
 	git_env() // initialise before any worker threads start
+	// .opm is generated and recursively cleaned. If it were a symlink (e.g.
+	// committed by a malicious repository) cleanup would act on its target.
+	if fi, err := os.stat_do_not_follow_links(p.opm_dir, context.temp_allocator); err == nil && fi.type != .Directory {
+		errorf("%s exists but is not a directory (it may be a symlink); refusing to use it", p.opm_dir)
+		hintf("delete it; opm regenerates %s/ automatically", OPM_DIR)
+		return {}, false
+	}
 	os.make_directory_all(p.opm_dir)
 	write_file_if_changed(join(p.opm_dir, ".gitignore"), "*\n")
+
+	// Shared lock on the cache: `opm gc` takes it exclusively, so it can
+	// never delete objects a running sync is about to link.
+	clock, cok := file_lock(join(p.cache.root, "gc.lock"), shared = true)
+	if !cok do return {}, false
+	defer file_unlock(&clock)
 
 	plock, lok := file_lock(join(p.opm_dir, "lock"))
 	if !lok do return {}, false
@@ -312,13 +325,7 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 STATE_MAGIC :: "opm-state 2"
 
 fingerprint_line :: proc(b: ^strings.Builder, path: string) {
-	fi, err := os.stat(path, context.temp_allocator)
-	if err != nil {
-		fmt.sbprintf(b, "f\t-1\t0\t%s\n", path)
-		return
-	}
-	size := fi.type == .Directory ? i64(0) : fi.size
-	fmt.sbprintf(b, "f\t%d\t%d\t%s\n", size, time.time_to_unix_nano(fi.modification_time), path)
+	fmt.sbprintf(b, "f\t%s\t%s\n", recorded_fingerprint(path), path)
 }
 
 write_state :: proc(p: ^Project, g: ^Lock, cols: []Collection_Entry, targets: []string) -> bool {

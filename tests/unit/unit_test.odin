@@ -316,3 +316,32 @@ identifiers :: proc(t: ^testing.T) {
 	testing.expect(t, opm.is_identifier("zgx"))
 	testing.expect(t, !opm.is_identifier("odin-http"))
 }
+
+@(test)
+review_regressions :: proc(t: ^testing.T) {
+	// Deeply nested values in an untrusted manifest are an error, not a crash.
+	deep := strings.concatenate({"a = ", strings.repeat("[", 10_000), strings.repeat("]", 10_000)})
+	_, _, ok := opm.toml_parse(deep)
+	testing.expect(t, !ok)
+
+	// Remote manifests cannot claim another module's identity...
+	_, ok = opm.parse_manifest("[dependencies]\nx = { git = \"https://evil.example/x\", module = \"github.com/popular/lib\", version = \"v1.0.0\" }\n", "remote", "")
+	testing.expect(t, !ok)
+	// ...or pull from the local filesystem.
+	_, ok = opm.parse_manifest("[dependencies]\nx = { git = \"file:///home/me/private\", version = \"v1.0.0\" }\n", "remote", "")
+	testing.expect(t, !ok)
+	_, ok = opm.parse_manifest("[dependencies]\nx = { git = \"/home/me/private\" }\n", "remote", "")
+	testing.expect(t, !ok)
+	// Local packages may do both.
+	_, ok = opm.parse_manifest("[dependencies]\nx = { git = \"file:///srv/x\", module = \"example.com/x\" }\n", "local", "/proj")
+	testing.expect(t, ok)
+
+	// Passwords containing '@' are fully redacted.
+	testing.expect_value(t, opm.redact_url("https://user:p@ss@github.com/a/b"), "https://***@github.com/a/b")
+	testing.expect_value(t, opm.strip_credentials("https://user:p@ss@github.com/a/b"), "https://github.com/a/b")
+	testing.expect_value(t, opm.redact_url("https://github.com/a/b@v1"), "https://github.com/a/b@v1")
+
+	// Windows device names are rejected as aliases on every platform.
+	_, ok = opm.parse_manifest("[dependencies]\naux = { git = \"https://h.com/a/b\" }\n", "local", "/proj")
+	testing.expect(t, !ok)
+}

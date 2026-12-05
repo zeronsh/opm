@@ -4,7 +4,7 @@ package opm
 //
 // The requirement graph is explored breadth-first over (module, ref) nodes.
 // For each module the selected version is the maximum of all required
-// versions within one compatibility group (v1.x, v0.3.x, ...). Requirements
+// versions within one compatibility group (same major version: v0.x, v1.x...). Requirements
 // from different groups, different branches or different commit pins are an
 // explicit error; the root package may resolve them with [overrides].
 //
@@ -257,9 +257,14 @@ node_key :: proc(d: Dependency) -> string {
 }
 
 @(private = "file")
-floor_pkg :: proc(r: ^Resolver, d: Dependency) -> ^Lock_Package {
+// floor_pkg returns the locked entry for a module. With same_source, only
+// when it came from the same git source: a changed source (e.g. an override
+// pointing at a fork) must never reuse the commit locked for the old source,
+// but the locked *version* still acts as a minimum.
+floor_pkg :: proc(r: ^Resolver, d: Dependency, same_source := true) -> ^Lock_Package {
 	fp := lock_find(r.opts.floors, d.module)
 	if fp == nil || fp.source != .Git || fp.subdir != d.subdir do return nil
+	if same_source && strip_credentials(fp.git) != strip_credentials(d.git) do return nil
 	return fp
 }
 
@@ -479,7 +484,7 @@ process :: proc(r: ^Resolver, req: Req) {
 			fd.ref = semver_string(v)
 			append(&r.queue, Req{dep = fd, from = label, from_label = label, floor = true})
 		}
-		if fp := floor_pkg(r, d); fp != nil && fp.ref_kind == .Version && !refreshing(r, d.module) {
+		if fp := floor_pkg(r, d, same_source = false); fp != nil && fp.ref_kind == .Version && !refreshing(r, d.module) {
 			if fv, fok := semver_parse(fp.ref); fok && semver_compat_key(fv, context.temp_allocator) == group && semver_compare(fv, d.version) > 0 {
 				add_floor(r, req, fv, LOCK_FILE)
 			}
@@ -564,7 +569,11 @@ verify_selection :: proc(r: ^Resolver, reachable: map[string]bool) -> bool {
 		active: [dynamic]Req
 		for req in mod.reqs {
 			if req.floor {
-				append(&active, req)
+				// A floor only constrains its own compatibility group; after a
+				// major-version change it is simply obsolete.
+				if sel.dep.ref_kind == .Version && semver_compat_key(req.dep.version, context.temp_allocator) == semver_compat_key(sel.dep.version, context.temp_allocator) {
+					append(&active, req)
+				}
 				continue
 			}
 			parent, has_parent := r.mods[req.from]

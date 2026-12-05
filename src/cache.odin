@@ -77,8 +77,7 @@ cache_ensure_dirs :: proc(c: ^Cache) -> bool {
 }
 
 repo_id :: proc(url: string) -> string {
-	key := strings.to_lower(strip_credentials(url), context.temp_allocator)
-	key = strings.trim_suffix(strings.trim_suffix(key, "/"), ".git")
+	key := strings.trim_suffix(strings.trim_suffix(strip_credentials(url), "/"), ".git")
 	base := os.base(key)
 	if i := strings.last_index_any(base, ":/\\"); i >= 0 do base = base[i + 1:]
 	return fmt.aprintf("%s-%s", sanitize_identifier(base), sha256_hex_string(key, context.temp_allocator)[:16])
@@ -135,7 +134,9 @@ named_subdir :: proc(dir: string, module: string) -> string {
 }
 
 module_basename_ident :: proc(module: string) -> string {
-	return sanitize_identifier(module[strings.last_index_byte(module, '/') + 1:])
+	name := sanitize_identifier(module[strings.last_index_byte(module, '/') + 1:])
+	if is_windows_reserved(name) do name = strings.concatenate({name, "_"})
+	return name
 }
 
 // package_clause_name finds the `package <name>` declaration of a file.
@@ -180,7 +181,7 @@ snapshot_package_name :: proc(root: string, module: string) -> string {
 		slice.sort(names[:])
 		for n in names {
 			if text, ok := read_file(join(root, n)); ok {
-				if name, nok := package_clause_name(text); nok && name != "main" do return strings.clone(name)
+				if name, nok := package_clause_name(text); nok && name != "main" && !is_windows_reserved(name) do return strings.clone(name)
 			}
 		}
 	}

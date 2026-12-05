@@ -51,7 +51,11 @@ git :: proc(dir: string, args: ..string) -> (Cmd_Result, bool) {
 	append(&cmd, "git", "-c", "core.hooksPath=" + DEV_NULL, "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false")
 	if dir != "" do append(&cmd, "--git-dir", dir)
 	append(&cmd, ..args)
-	verbose("git %s", strings.join(args, " ", context.temp_allocator))
+	if g_verbose {
+		shown := make([]string, len(args), context.temp_allocator)
+		for a, i in args do shown[i] = redact_url(a)
+		verbose("git %s", strings.join(shown, " ", context.temp_allocator))
+	}
 	res, ok := run_cmd(cmd[:], capture = true, env = git_env())
 	return res, ok
 }

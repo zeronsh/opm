@@ -11,14 +11,14 @@ File_Lock :: struct {
 	f: ^os.File,
 }
 
-file_lock :: proc(path: string) -> (File_Lock, bool) {
+file_lock :: proc(path: string, shared := false) -> (File_Lock, bool) {
 	f, err := os.open(path, {.Read, .Write, .Create}, os.Permissions_Read_All + {.Write_User})
 	if err != nil {
 		errorf("cannot open lock file %s: %v", path, err)
 		return {}, false
 	}
 	fl := posix.flock {
-		l_type   = .WRLCK,
+		l_type   = shared ? .RDLCK : .WRLCK,
 		l_whence = c_short(posix.SEEK_SET),
 	}
 	for {

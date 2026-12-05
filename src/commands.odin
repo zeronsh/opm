@@ -860,6 +860,9 @@ cmd_gc :: proc(args: []string) -> int {
 		status("Finished", "cache is empty")
 		return 0
 	}
+	glock, gok := file_lock(join(c.root, "gc.lock"))
+	if !gok do return 1
+	defer file_unlock(&glock)
 	keep_objects := make(map[string]bool)
 	keep_repos := make(map[string]bool)
 	projects, _ := os.read_all_directory_by_path(c.projects, context.allocator)

@@ -126,6 +126,7 @@ expand_members :: proc(root: string, patterns: []string) -> (dirs: [dynamic]stri
 		if strings.has_suffix(pat, "/*") {
 			base := join(root, from_slash(strings.trim_suffix(pat, "/*")))
 			append(&globs, base)
+			record_fingerprint(base)
 			entries, err := os.read_all_directory_by_path(base, context.allocator)
 			if err != nil do continue
 			names: [dynamic]string

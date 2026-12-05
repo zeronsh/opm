@@ -44,9 +44,14 @@ Parser :: struct {
 	src:  string,
 	pos:  int,
 	line: int,
-	err:  Toml_Error,
-	bad:  bool,
+	err:   Toml_Error,
+	bad:   bool,
+	depth: int,
 }
+
+// Untrusted manifests must not be able to exhaust the stack.
+@(private = "file")
+MAX_DEPTH :: 64
 
 toml_new_table :: proc() -> ^Toml_Table {
 	t := new(Toml_Table)
@@ -462,12 +467,15 @@ parse_value :: proc(p: ^Parser) -> Toml_Value {
 		}
 		p.pos += 1
 		return parse_literal_string(p)
-	case '[':
+	case '[', '{':
+		p.depth += 1
+		defer p.depth -= 1
+		if p.depth > MAX_DEPTH {
+			fail(p, "values are nested too deeply")
+			return nil
+		}
 		p.pos += 1
-		return parse_array(p)
-	case '{':
-		p.pos += 1
-		return parse_inline_table(p)
+		return c == '[' ? parse_array(p) : parse_inline_table(p)
 	case 't':
 		if strings.has_prefix(p.src[p.pos:], "true") {
 			p.pos += 4

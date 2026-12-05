@@ -93,6 +93,7 @@ parse_state :: proc(text: string, dir: string) -> (st: State, ok: bool) {
 			for f in parts[3:] do append(&p.flags, f)
 			append(&st.pkgs, p)
 		case "cache":
+			if val != cache_root() do return st, false
 		}
 	}
 	return st, !first && st.root != ""

@@ -246,7 +246,38 @@ dir_exists :: proc(p: string) -> bool {
 	return os.is_directory(p)
 }
 
+// Fingerprints (size + mtime) of every input file are captured *before* the
+// file is read, so the warm-build state can never pair a newer mtime with an
+// older resolution (an edit during a sync is picked up by the next build).
+g_fp_mu: sync.Mutex
+g_fingerprints: map[string]string
+
+fingerprint_now :: proc(path: string, allocator := context.allocator) -> string {
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil do return fmt.aprintf("-1\t0", allocator = allocator)
+	size := fi.type == .Directory ? i64(0) : fi.size
+	return fmt.aprintf("%d\t%d", size, time.time_to_unix_nano(fi.modification_time), allocator = allocator)
+}
+
+record_fingerprint :: proc(path: string) {
+	sync.guard(&g_fp_mu)
+	if path in g_fingerprints do return
+	g_fingerprints[strings.clone(path)] = fingerprint_now(path)
+}
+
+forget_fingerprint :: proc(path: string) {
+	sync.guard(&g_fp_mu)
+	delete_key(&g_fingerprints, path)
+}
+
+recorded_fingerprint :: proc(path: string) -> string {
+	sync.guard(&g_fp_mu)
+	if fp, ok := g_fingerprints[path]; ok do return fp
+	return fingerprint_now(path)
+}
+
 read_file :: proc(p: string) -> (string, bool) {
+	record_fingerprint(p)
 	data, err := os.read_entire_file(p, context.allocator)
 	if err != nil do return "", false
 	return string(data), true
@@ -262,6 +293,7 @@ random_suffix :: proc() -> string {
 // write_file_atomic writes via a temp file + rename, so readers never see a
 // partially written file.
 write_file_atomic :: proc(p: string, data: string) -> bool {
+	forget_fingerprint(p)
 	tmp := fmt.tprintf("%s.tmp-%s", p, random_suffix())
 	if err := os.write_entire_file(tmp, data); err != nil {
 		errorf("cannot write %s: %v", tmp, err)
@@ -333,14 +365,11 @@ remove_link :: proc(p: string) -> bool {
 // POSIX: symlink. Windows: symlink when permitted (developer mode),
 // otherwise a directory junction (no privileges required).
 make_dir_link :: proc(target, link: string) -> bool {
-	if err := os.symlink(target, link); err == nil {
-		return true
-	}
 	when ODIN_OS == .Windows {
-		res, ok := run_cmd({"cmd", "/c", "mklink", "/J", link, target}, capture = true)
-		if ok && res.code == 0 do return true
+		return create_junction(target, link)
+	} else {
+		return os.symlink(target, link) == nil
 	}
-	return false
 }
 
 copy_tree :: proc(src, dst: string) -> bool {

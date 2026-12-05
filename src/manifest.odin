@@ -179,7 +179,7 @@ parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int,
 	local := dir != ""
 	loc := fmt.tprintf("%s:%d", label, line)
 
-	if !is_override && !is_identifier(alias) {
+	if !is_override && (!is_identifier(alias) || is_windows_reserved(alias)) {
 		errorf("%s: dependency name %q must be a valid Odin identifier (it becomes libs:%s)", loc, alias, alias)
 		hintf("rename it, e.g. %s = {{ ... }}", sanitize_identifier(alias))
 		return d, false
@@ -304,6 +304,17 @@ parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int,
 		return d, false
 	}
 
+	if module != "" && !local {
+		// A remote package must not be able to claim another module's
+		// identity for its dependencies (that would let it substitute code
+		// for any module in the graph).
+		errorf("%s: dependency %q sets `module`, which is only allowed in local packages", loc, alias)
+		return d, false
+	}
+	if !local && d.kind == .Git && (strings.has_prefix(strings.to_lower(d.git, context.temp_allocator), "file:") || os.is_absolute_path(d.git) || strings.has_prefix(d.git, ".")) {
+		errorf("%s: dependency %q uses a local git source (%s), which is not allowed in a remote package", loc, alias, d.git)
+		return d, false
+	}
 	if module != "" {
 		if !is_valid_module_path(module) {
 			errorf("%s: invalid module path %q", loc, module)
@@ -483,13 +494,19 @@ url_has_password :: proc(url: string) -> bool {
 	return strings.contains_rune(authority, '@')
 }
 
+@(private = "file")
+userinfo_end :: proc(rest: string) -> int {
+	slash := strings.index_byte(rest, '/')
+	authority := slash >= 0 ? rest[:slash] : rest
+	return strings.last_index_byte(authority, '@')
+}
+
 // redact_url hides any userinfo in http(s) URLs before printing.
 redact_url :: proc(url: string) -> string {
 	if !url_has_password(url) do return url
 	i := strings.index(url, "://")
 	rest := url[i + 3:]
-	at := strings.index_byte(rest, '@')
-	return fmt.tprintf("%s://***@%s", url[:i], rest[at + 1:])
+	return fmt.tprintf("%s://***@%s", url[:i], rest[userinfo_end(rest) + 1:])
 }
 
 // strip_credentials removes userinfo from http(s) URLs (used for odin.lock).
@@ -497,8 +514,7 @@ strip_credentials :: proc(url: string) -> string {
 	if !url_has_password(url) do return url
 	i := strings.index(url, "://")
 	rest := url[i + 3:]
-	at := strings.index_byte(rest, '@')
-	return fmt.aprintf("%s://%s", url[:i], rest[at + 1:])
+	return fmt.aprintf("%s://%s", url[:i], rest[userinfo_end(rest) + 1:])
 }
 
 // --- format-preserving edits of odin.toml ----------------------------------
