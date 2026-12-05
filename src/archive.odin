@@ -14,14 +14,22 @@ package opm
 //     through a chain of links); on Windows links are materialised as copies;
 //   - hard links may only refer to a file extracted earlier from the archive.
 //
-// Decompression uses core:compress/deflate; no external tar/unzip is run.
+// Decompression uses core:compress (no external tar/unzip is run). The
+// gzip/zlib entry points are used because they exist in every recent Odin
+// release; the newer core:compress/deflate API changed between releases.
 
-import "core:compress/deflate"
+import "core:bytes"
+import "core:compress/gzip"
+import "core:compress/zlib"
 import "core:fmt"
 import "core:hash"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+
+// Upper bounds for decompressed data (compiler distributions are a few
+// hundred MiB), so a forged size field cannot exhaust memory.
+MAX_ENTRY_SIZE :: 1 << 31
 
 @(private = "file")
 Pending_Link :: struct {
@@ -50,13 +58,13 @@ extract_archive :: proc(data: []u8, dest: string, label: string) -> bool {
 	case len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && (data[2] == 3 || data[2] == 5):
 		ok = extract_zip(&x, data, label)
 	case len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b:
-		out: [dynamic]u8
-		if err := deflate.inflate_gzip_from_bytes(&out, data); err != nil {
+		out: bytes.Buffer
+		if err := gzip.load_from_bytes(data, &out); err != nil {
 			errorf("%s: cannot decompress: %v", label, err)
 			return false
 		}
-		ok = extract_tar(&x, out[:], label)
-		delete(out)
+		ok = extract_tar(&x, out.buf[:], label)
+		bytes.buffer_destroy(&out)
 	case len(data) >= 263 && string(data[257:262]) == "ustar":
 		ok = extract_tar(&x, data, label)
 	case:
@@ -440,19 +448,21 @@ extract_zip :: proc(x: ^Extractor, data: []u8, label: string) -> bool {
 		lnl, _ := le16(data, lho + 26)
 		lxl, _ := le16(data, lho + 28)
 		start := lho + 30 + lnl + lxl
-		if !lsok || lsig != 0x04034b50 || csize < 0 || start + csize > len(data) do return corrupt(label, "bad local header")
+		if !lsok || lsig != 0x04034b50 || csize < 0 || csize > len(data) || start > len(data) - csize do return corrupt(label, "bad local header")
+		if usize < 0 || usize > MAX_ENTRY_SIZE do return corrupt(label, fmt.tprintf("%s is too large", raw_name))
 		comp := data[start:start + csize]
 		content: []u8
-		buf: [dynamic]u8
+		buf: bytes.Buffer
 		switch method {
 		case 0:
 			content = comp
 		case 8:
-			if err := deflate.inflate_raw_from_bytes(&buf, comp, expected_output_size = usize); err != nil {
+			// The size parameter is named differently across releases: pass it positionally.
+			if err := zlib.inflate_from_byte_array_raw(comp, &buf, usize); err != nil {
 				errorf("%s: cannot decompress %q: %v", label, raw_name, err)
 				return false
 			}
-			content = buf[:]
+			content = buf.buf[:]
 		case:
 			errorf("%s: unsupported compression method %d for %q", label, method, raw_name)
 			return false
@@ -465,7 +475,7 @@ extract_zip :: proc(x: ^Extractor, data: []u8, label: string) -> bool {
 		} else if !write_entry(x, rel, content, unix_mode & 0o111 != 0, label) {
 			return false
 		}
-		delete(buf)
+		bytes.buffer_destroy(&buf)
 	}
 	return true
 }
