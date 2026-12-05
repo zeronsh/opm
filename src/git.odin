@@ -245,7 +245,9 @@ repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (
 			return "", false
 		}
 		for seg in strings.split(path, "/", context.temp_allocator) {
-			if os.is_reserved_name(seg) || seg == ".git" {
+			reserved := false
+			when ODIN_OS == .Windows {reserved = is_windows_reserved(seg)}
+			if reserved || seg == ".git" {
 				errorf("%s: refusing reserved path %q in commit %s", r.display, path, short_commit(commit))
 				return "", false
 			}

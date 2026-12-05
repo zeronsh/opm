@@ -96,6 +96,12 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 	}
 
 	if !generate_collections(p, &active) do return {}, false
+	// A member that was once used standalone may have its own state; it must
+	// not shadow the workspace state on the warm path.
+	for m in p.members {
+		stale_state := join(m.dir, OPM_DIR, "state")
+		if file_exists(stale_state) do os.remove(stale_state)
+	}
 	cache_register_project(p.cache, p.root)
 	return active, true
 }

@@ -1,0 +1,318 @@
+package opm_unit_tests
+
+import "core:strings"
+import "core:testing"
+import opm "../../src"
+
+@(test)
+toml_basics :: proc(t: ^testing.T) {
+	src := `# comment
+title = "opm" # trailing
+[package]
+name = 'zeron'
+version = "0.1.0"
+n = 1_000
+hex = 0xff
+f = 1.5e3
+yes = true
+list = [1, 2,
+  3, # inline comment
+]
+
+[dependencies]
+zgx = { git = "https://github.com/zeronsh/zgx", version = "v0.3.0" }
+"quoted.key" = { path = "../x" }
+dotted.inner = "v"
+
+[[package.extra]]
+a = 1
+[[package.extra]]
+a = 2
+
+[ml]
+s = """
+line1
+line2 \
+  joined"""
+lit = '''raw\n'''
+esc = "tab\tquote\" \u00e9"
+`
+	root, err, ok := opm.toml_parse(src)
+	testing.expectf(t, ok, "parse failed: %v", err)
+	if !ok do return
+	pkg, _ := opm.toml_get_table(root, "package")
+	name, _ := opm.toml_get_string(pkg, "name")
+	testing.expect_value(t, name, "zeron")
+	n, _ := opm.toml_get_int(pkg, "n")
+	testing.expect_value(t, n, 1000)
+	h, _ := opm.toml_get_int(pkg, "hex")
+	testing.expect_value(t, h, 255)
+	y, _ := opm.toml_get_bool(pkg, "yes")
+	testing.expect(t, y)
+	list, _ := opm.toml_get_array(pkg, "list")
+	testing.expect_value(t, len(list.items), 3)
+	extra, _ := opm.toml_get_array(pkg, "extra")
+	testing.expect_value(t, len(extra.items), 2)
+
+	deps, _ := opm.toml_get_table(root, "dependencies")
+	testing.expect_value(t, len(deps.keys), 3)
+	testing.expect_value(t, deps.keys[0], "zgx")
+	testing.expect_value(t, deps.keys[1], "quoted.key")
+	zgx, _ := opm.toml_get_table(deps, "zgx")
+	v, _ := opm.toml_get_string(zgx, "version")
+	testing.expect_value(t, v, "v0.3.0")
+	testing.expect_value(t, opm.toml_line_of(deps, "zgx"), 15)
+	dotted, _ := opm.toml_get_table(deps, "dotted")
+	inner, _ := opm.toml_get_string(dotted, "inner")
+	testing.expect_value(t, inner, "v")
+
+	ml, _ := opm.toml_get_table(root, "ml")
+	s, _ := opm.toml_get_string(ml, "s")
+	testing.expect_value(t, s, "line1\nline2 joined")
+	lit, _ := opm.toml_get_string(ml, "lit")
+	testing.expect_value(t, lit, `raw\n`)
+	esc, _ := opm.toml_get_string(ml, "esc")
+	testing.expect_value(t, esc, "tab\tquote\" é")
+}
+
+@(test)
+toml_errors :: proc(t: ^testing.T) {
+	bad := []string {
+		"a = 1\na = 2",
+		"[a]\n[a]",
+		"a = ",
+		"a = \"unterminated",
+		"a = 1 b = 2",
+		"a = 2024-01-01",
+		"a = 01",
+		"[x]\ny = { z = 1 }\n[x.y]",
+		"a = [1, 2",
+	}
+	for src in bad {
+		_, _, ok := opm.toml_parse(src)
+		testing.expectf(t, !ok, "expected error for %q", src)
+	}
+	_, err, _ := opm.toml_parse("ok = 1\n\nbroken")
+	testing.expect_value(t, err.line, 3)
+}
+
+@(test)
+semver_rules :: proc(t: ^testing.T) {
+	v, ok := opm.semver_parse("v1.2.3-rc.1+build.5")
+	testing.expect(t, ok)
+	testing.expect_value(t, v.major, 1)
+	testing.expect_value(t, v.pre, "rc.1")
+	for s in ([]string{"1.2", "v1.2.3.4", "v01.2.3", "vx.y.z", "", "v1.2.3-"}) {
+		_, bok := opm.semver_parse(s)
+		testing.expectf(t, !bok, "%q should be invalid", s)
+	}
+	order := []string{"v0.9.0", "v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "v1.0.0", "v1.0.1", "v1.10.0"}
+	for i in 0 ..< len(order) - 1 {
+		a, _ := opm.semver_parse(order[i])
+		b, _ := opm.semver_parse(order[i + 1])
+		testing.expectf(t, opm.semver_compare(a, b) < 0, "%s < %s", order[i], order[i + 1])
+		testing.expectf(t, opm.semver_compare(b, a) > 0, "%s > %s", order[i + 1], order[i])
+	}
+	a, _ := opm.semver_parse("v0.3.0")
+	b, _ := opm.semver_parse("v0.9.1")
+	c, _ := opm.semver_parse("v1.0.0")
+	d, _ := opm.semver_parse("v2.4.0")
+	testing.expect(t, opm.semver_compat_key(a) == opm.semver_compat_key(b))
+	testing.expect(t, opm.semver_compat_key(b) != opm.semver_compat_key(c))
+	testing.expect(t, opm.semver_compat_key(c) != opm.semver_compat_key(d))
+}
+
+@(test)
+module_paths :: proc(t: ^testing.T) {
+	Case :: struct {
+		url, subdir, want: string,
+	}
+	cases := []Case {
+		{"https://github.com/zeronsh/zgx", "", "github.com/zeronsh/zgx"},
+		{"https://github.com/zeronsh/zgx.git", "", "github.com/zeronsh/zgx"},
+		{"https://GitHub.com/zeronsh/zgx/", "", "github.com/zeronsh/zgx"},
+		{"git@github.com:zeronsh/zgx.git", "", "github.com/zeronsh/zgx"},
+		{"ssh://git@gitlab.example.com:2222/team/lib.git", "", "gitlab.example.com/team/lib"},
+		{"https://user:token@github.com/zeronsh/private", "", "github.com/zeronsh/private"},
+		{"https://github.com/zeronsh/mono", "libs/geom", "github.com/zeronsh/mono/libs/geom"},
+		{"file:///srv/git/lib", "", "file/srv/git/lib"},
+	}
+	for c in cases {
+		got, ok := opm.module_from_url(c.url, c.subdir)
+		testing.expectf(t, ok && got == c.want, "%s -> %q (want %q)", c.url, got, c.want)
+	}
+	for m in ([]string{"github.com/a/../b", "github.com//a", "/abs", "a/.hidden", "a/b c", "a/con"}) {
+		testing.expectf(t, !opm.is_valid_module_path(m), "%q should be invalid", m)
+	}
+}
+
+@(test)
+dep_specs :: proc(t: ^testing.T) {
+	s, ok := opm.parse_dep_spec("github.com/zeronsh/zgx@v0.3.0")
+	testing.expect(t, ok)
+	testing.expect_value(t, s.git, "https://github.com/zeronsh/zgx")
+	testing.expect_value(t, s.ref_kind, opm.Ref_Kind.Version)
+	testing.expect_value(t, s.ref, "v0.3.0")
+
+	s, ok = opm.parse_dep_spec("github.com/zeronsh/mono/libs/geom@main")
+	testing.expect(t, ok)
+	testing.expect_value(t, s.subdir, "libs/geom")
+	testing.expect_value(t, s.ref_kind, opm.Ref_Kind.Branch)
+
+	s, ok = opm.parse_dep_spec("git@github.com:zeronsh/zgx.git@a1b2c3d")
+	testing.expect(t, ok)
+	testing.expect_value(t, s.git, "git@github.com:zeronsh/zgx.git")
+	testing.expect_value(t, s.ref_kind, opm.Ref_Kind.Rev)
+
+	s, ok = opm.parse_dep_spec("git@github.com:zeronsh/zgx.git")
+	testing.expect(t, ok)
+	testing.expect_value(t, s.ref_kind, opm.Ref_Kind.Default)
+
+	_, ok = opm.parse_dep_spec("github.com/x/y@--upload-pack=evil")
+	testing.expect(t, !ok)
+}
+
+@(test)
+path_safety :: proc(t: ^testing.T) {
+	for p in ([]string{"src", "a/b/c", "libs/geom", "."}) {
+		testing.expectf(t, opm.is_safe_relpath(p), "%q should be safe", p)
+	}
+	for p in ([]string{"", "..", "../x", "a/../../b", "/etc", "C:/x", "a//b", "a\\..\\b"}) {
+		testing.expectf(t, !opm.is_safe_relpath(p), "%q should be unsafe", p)
+	}
+	testing.expect(t, opm.is_safe_refname("main"))
+	testing.expect(t, opm.is_safe_refname("release/v1.2"))
+	testing.expect(t, !opm.is_safe_refname("-x"))
+	testing.expect(t, !opm.is_safe_refname("a..b"))
+	testing.expect(t, !opm.is_safe_refname("a b"))
+}
+
+@(test)
+manifest_parsing :: proc(t: ^testing.T) {
+	src := `[package]
+name = "zeron"
+module = "github.com/zeronsh/zeron"
+
+[dependencies]
+zgx = { git = "https://github.com/zeronsh/zgx", version = "v0.3.0" }
+zsp = { git = "https://github.com/zeronsh/zeron-state-protocol", branch = "main" }
+rivet = { git = "https://github.com/zeronsh/rivet", rev = "a1b2c3d" }
+geom = "github.com/zeronsh/mono/libs/geom@v1.0.0"
+local = { path = "../local" }
+
+[overrides]
+"github.com/zeronsh/rivet" = { version = "v0.4.0" }
+
+[collections]
+app = "src"
+`
+	m, ok := opm.parse_manifest(src, "odin.toml", "/proj")
+	testing.expect(t, ok)
+	if !ok do return
+	testing.expect_value(t, len(m.deps), 5)
+	testing.expect_value(t, m.deps[1].module, "github.com/zeronsh/zeron-state-protocol")
+	testing.expect_value(t, m.deps[1].ref_kind, opm.Ref_Kind.Branch)
+	testing.expect_value(t, m.deps[2].ref, "a1b2c3d")
+	testing.expect_value(t, m.deps[3].module, "github.com/zeronsh/mono/libs/geom")
+	testing.expect_value(t, m.deps[3].subdir, "libs/geom")
+	testing.expect_value(t, m.deps[4].kind, opm.Dep_Kind.Path)
+	testing.expect_value(t, len(m.overrides), 1)
+	testing.expect_value(t, m.collections[0].path, "src")
+
+	// Remote manifests may not use path-only dependencies.
+	_, rok := opm.parse_manifest("[dependencies]\nx = { path = \"../x\" }\n", "remote", "")
+	testing.expect(t, !rok)
+	// ...unless they also carry a git source.
+	rm, rok2 := opm.parse_manifest("[dependencies]\nx = { path = \"../x\", git = \"https://h.com/a/x\", version = \"v1.0.0\" }\n", "remote", "")
+	testing.expect(t, rok2)
+	testing.expect_value(t, rm.deps[0].kind, opm.Dep_Kind.Git)
+
+	bads := []string {
+		"[dependencies]\nzgx = { git = \"https://h.com/a/b\", version = \"v1.0.0\", branch = \"main\" }",
+		"[dependencies]\nzgx = { git = \"https://h.com/a/b\", version = \"latest\" }",
+		"[dependencies]\nzgx = { git = \"https://h.com/a/b\", subdir = \"../x\" }",
+		"[dependencies]\n\"bad-alias\" = { git = \"https://h.com/a/b\" }",
+		"[dependencies]\nzgx = { git = \"https://h.com/a/b\", typo = \"x\" }",
+		"[collections]\ncore = \"src\"",
+		"[collections]\nx = \"../../etc\"",
+	}
+	for b in bads {
+		_, bok := opm.parse_manifest(b, "bad", "/proj")
+		testing.expectf(t, !bok, "should reject %q", b)
+	}
+}
+
+@(test)
+manifest_editing :: proc(t: ^testing.T) {
+	src := "[package]\nname = \"x\" # keep me\n\n[dependencies]\n# a comment\nzgx = { git = \"a\" }\n\n[build]\nsrc = \"src\"\n"
+	out := opm.manifest_set_entry(src, "dependencies", "rivet", "{ git = \"b\" }")
+	testing.expect(t, strings.contains(out, "zgx = { git = \"a\" }\nrivet = { git = \"b\" }\n\n[build]"))
+	testing.expect(t, strings.contains(out, "# keep me"))
+	out = opm.manifest_set_entry(out, "dependencies", "zgx", "{ git = \"c\" }")
+	testing.expect(t, strings.contains(out, "zgx = { git = \"c\" }"))
+	testing.expect(t, !strings.contains(out, "git = \"a\""))
+	out2, removed := opm.manifest_remove_entry(out, "dependencies", "zgx")
+	testing.expect(t, removed)
+	testing.expect(t, !strings.contains(out2, "zgx"))
+	testing.expect(t, strings.contains(out2, "# a comment"))
+	_, removed = opm.manifest_remove_entry(out2, "dependencies", "nope")
+	testing.expect(t, !removed)
+	fresh := opm.manifest_set_entry("[package]\nname = \"y\"\n", "dependencies", "a", "{ git = \"z\" }")
+	testing.expect_value(t, fresh, "[package]\nname = \"y\"\n\n[dependencies]\na = { git = \"z\" }\n")
+	// The result must still parse.
+	_, _, ok := opm.toml_parse(out2)
+	testing.expect(t, ok)
+}
+
+@(test)
+lock_roundtrip :: proc(t: ^testing.T) {
+	l: opm.Lock
+	l.version = opm.LOCK_VERSION
+	l.inputs = "sha256-abc"
+	root := opm.Lock_Package{module = "local/app", name = "app", source = .Root, path = "/proj"}
+	append(&root.deps, "github.com/z/zgx")
+	dep := opm.Lock_Package {
+		module   = "github.com/z/zgx",
+		source   = .Git,
+		git      = "https://user:secret@github.com/z/zgx",
+		ref_kind = .Version,
+		ref      = "v0.3.0",
+		commit   = "0123456789abcdef0123456789abcdef01234567",
+		hash     = "sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	append(&dep.aliases, "zgx")
+	append(&dep.collections, opm.Collection{"zgx_assets", "assets"})
+	append(&l.packages, dep, root)
+	text := opm.write_lock_string(&l, "/proj")
+	testing.expect(t, !strings.contains(text, "secret"))
+	testing.expect(t, strings.index(text, "local/app") < strings.index(text, "github.com/z/zgx\"\nsource"))
+	l2, ok := opm.parse_lock(text, "/proj", "odin.lock")
+	testing.expect(t, ok)
+	testing.expect_value(t, len(l2.packages), 2)
+	p := opm.lock_find(&l2, "github.com/z/zgx")
+	testing.expect(t, p != nil)
+	if p != nil {
+		testing.expect_value(t, p.commit, dep.commit)
+		testing.expect_value(t, p.ref, "v0.3.0")
+		testing.expect_value(t, p.git, "https://github.com/z/zgx")
+		testing.expect_value(t, p.collections[0].path, "assets")
+	}
+	testing.expect_value(t, opm.write_lock_string(&l2, "/proj"), text)
+}
+
+@(test)
+package_clause :: proc(t: ^testing.T) {
+	name, ok := opm.package_clause_name("// Copyright\n/* block /* nested */ */\n#+build linux\npackage   zsp\n")
+	testing.expect(t, ok)
+	testing.expect_value(t, name, "zsp")
+	_, ok = opm.package_clause_name("import \"x\"")
+	testing.expect(t, !ok)
+}
+
+@(test)
+identifiers :: proc(t: ^testing.T) {
+	testing.expect_value(t, opm.sanitize_identifier("zeron-state-protocol"), "zeron_state_protocol")
+	testing.expect_value(t, opm.sanitize_identifier("1lib"), "_1lib")
+	testing.expect(t, opm.is_identifier("zgx"))
+	testing.expect(t, !opm.is_identifier("odin-http"))
+}

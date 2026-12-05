@@ -483,6 +483,15 @@ cmd_link :: proc(args: []string) -> int {
 		errorf("%s is not a directory", dir)
 		return 1
 	}
+	if text, has := read_file(join(dir, MANIFEST_FILE)); has {
+		if lm, mok := parse_manifest(text, join(dir, MANIFEST_FILE), dir); mok && lm.module != "" && lm.module != module {
+			warnf("%s declares module %q, not %q", dir, lm.module, module)
+		}
+	}
+	if pkg_name := snapshot_package_name(dir, module); pkg_name != os.base(dir) {
+		warnf("directory %q declares package %q: Odin names imports after the directory, so `import \"libs:...\"` will be named %q while linked", os.base(dir), pkg_name, os.base(dir))
+		hintf("clone it into a directory named %q, or import it with an explicit name", pkg_name)
+	}
 	p.links[module] = dir
 	if !save_links(p) do return 1
 	if _, rok := ensure_ready(p, Sync_Options{offline = f.bools["offline"], quiet = true}); !rok {
@@ -840,9 +849,12 @@ cmd_verify :: proc(args: []string) -> int {
 }
 
 cmd_gc :: proc(args: []string) -> int {
-	f, fok := parse_flags(args, {}, {"dry-run", "git"})
+	f, fok := parse_flags(args, {}, {"dry-run", "git", "now"})
 	if !fok do return 1
 	dry := f.bools["dry-run"]
+	// Objects installed very recently may belong to a sync that is still
+	// running and has not written its lockfile yet; keep them unless --now.
+	grace := f.bools["now"] ? time.Duration(0) : 10 * time.Minute
 	c := cache_open()
 	if !dir_exists(c.root) {
 		status("Finished", "cache is empty")
@@ -890,7 +902,7 @@ cmd_gc :: proc(args: []string) -> int {
 	removed, kept := 0, 0
 	if objs, err := os.read_all_directory_by_path(c.objects, context.allocator); err == nil {
 		for e in objs {
-			if e.name in keep_objects {
+			if e.name in keep_objects || time.diff(e.modification_time, time.now()) < grace {
 				kept += 1
 				continue
 			}

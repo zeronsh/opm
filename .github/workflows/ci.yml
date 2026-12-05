@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: latest
+      - name: Build
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then odin build src -out:opm.exe -vet-unused; else ./build.sh; fi
+      - name: Unit tests
+        run: odin test tests/unit -define:ODIN_TEST_TRACK_MEMORY=false
+      - name: End-to-end tests
+        if: runner.os != 'Windows'
+        run: tests/e2e.sh
+      - name: Cross-check other targets
+        if: runner.os == 'Linux'
+        run: |
+          odin check src -target:windows_amd64 -vet-unused
+          odin check src -target:darwin_arm64 -vet-unused

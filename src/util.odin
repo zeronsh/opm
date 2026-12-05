@@ -179,9 +179,26 @@ is_valid_module_path :: proc(m: string) -> bool {
 				return false
 			}
 		}
-		if os.is_reserved_name(seg) do return false
+		if is_windows_reserved(seg) do return false
 	}
 	return true
+}
+
+// is_windows_reserved reports device names that cannot be used as file names
+// on Windows. Checked on every platform so that a lockfile created on macOS or
+// Linux never fails to install on Windows.
+is_windows_reserved :: proc(name: string) -> bool {
+	base := name
+	if i := strings.index_byte(base, '.'); i >= 0 do base = base[:i]
+	base = strings.to_upper(strings.trim_right(base, " "), context.temp_allocator)
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(base) == 4 && (strings.has_prefix(base, "COM") || strings.has_prefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+		return true
+	}
+	return false
 }
 
 is_identifier :: proc(s: string) -> bool {
