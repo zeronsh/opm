@@ -298,7 +298,8 @@ for variant in nokey badkey outside; do
   if grep -q PWNED "$FAKE_ODIN_LOG"; then bad "forged state ($variant) ran the attacker's compiler"; else ok "forged state ($variant) is ignored"; fi
 done
 file_contains "state was regenerated" .opm/state "key	$(cat "$OPM_CACHE/state-key")"
-[ "$(stat -f %Lp "$OPM_CACHE/state-key" 2>/dev/null || stat -c %a "$OPM_CACHE/state-key")" = 600 ] && ok "state key is private (0600)" || bad "state key permissions"
+mode="$(stat -c %a "$OPM_CACHE/state-key" 2>/dev/null || stat -f %Lp "$OPM_CACHE/state-key")"
+[ "$mode" = 600 ] && ok "state key is private (0600)" || bad "state key permissions ($mode)"
 
 section "warm overhead with a pinned compiler"
 release odin-lang/Odin fast-1 "$PLAT"
