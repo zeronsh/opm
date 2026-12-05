@@ -275,8 +275,12 @@ repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (
 			errorf("cannot write %s", list_path)
 			return "", false
 		}
-		in_f, oerr := os.open(list_path)
-		if oerr != nil do return "", false
+		// The handle must be inheritable for the child to read it on Windows.
+		in_f, oerr := os.open(list_path, {.Read, .Inheritable})
+		if oerr != nil {
+			errorf("cannot open %s: %v", list_path, oerr)
+			return "", false
+		}
 		cmd := [?]string{"git", "-c", "core.hooksPath=" + DEV_NULL, "--git-dir", r.dir, "cat-file", "--batch"}
 		cres, cok := run_cmd(cmd[:], capture = true, env = git_env(), stdin = in_f)
 		os.close(in_f)
@@ -289,7 +293,10 @@ repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (
 		pos := 0
 		for &f in files {
 			nl := strings.index_byte(out[pos:], '\n')
-			if nl < 0 do return "", false
+			if nl < 0 {
+				errorf("%s: git cat-file returned truncated output (%d of %d objects)", r.display, len(files), len(files))
+				return "", false
+			}
 			header := strings.fields(out[pos:pos + nl], context.temp_allocator)
 			pos += nl + 1
 			if len(header) != 3 || header[0] != f.oid || header[1] != "blob" {
@@ -297,7 +304,10 @@ repo_export :: proc(r: ^Repo, commit: string, subdir: string, dest: string) -> (
 				return "", false
 			}
 			size, sok := strconv.parse_int(header[2], 10)
-			if !sok || pos + size > len(out) do return "", false
+			if !sok || pos + size > len(out) {
+				errorf("%s: git cat-file returned malformed output for %s", r.display, f.path)
+				return "", false
+			}
 			f.data = transmute([]byte)out[pos:pos + size]
 			pos += size + 1
 		}

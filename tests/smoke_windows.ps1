@@ -31,7 +31,7 @@ $app = Join-Path $work "app"
 New-Item -ItemType Directory -Force $app | Out-Null
 Set-Location $app
 & $opm init; if ($LASTEXITCODE) { Fail "init" }
-& $opm add git.test/acme/zeron-state-protocol --name zsp; if ($LASTEXITCODE) { Fail "add" }
+& $opm -v add git.test/acme/zeron-state-protocol --name zsp; if ($LASTEXITCODE) { Fail "add" }
 Set-Content src\main.odin "package main`nimport `"core:fmt`"`nimport `"libs:zsp`"`nimport canon `"pkg:git.test/acme/zeron-state-protocol`"`nmain :: proc() { fmt.println(zsp.hello(), canon.hello()) }"
 $out = & $opm run 2>&1 | Out-String
 if ($out -notmatch "rivet 0.2.0 rivet 0.2.0") { Fail "run output: $out" }
