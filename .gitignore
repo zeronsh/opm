@@ -1,0 +1,6 @@
+/opm
+/opm.exe
+*.o
+*.pdb
+.opm/
+/tests/.work/
