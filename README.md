@@ -7,6 +7,7 @@ A lightweight, decentralized, Git-based package manager for [Odin](https://odin-
 - **Reproducible.** `odin.lock` records exact commits, content hashes and the resolved graph. Nothing is ever updated implicitly.
 - **Fast.** A warm `opm build` costs about 2–3 ms on top of the compiler (measured on macOS/arm64). It spawns no git and makes no network calls, does no resolution and hashes nothing.
 - **Offline.** After one sync, builds need neither the network nor git.
+- **Pinned compilers.** A project can pin its Odin compiler, official or a patched fork, and `opm build` installs and uses it. Nobody has to install the right Odin by hand.
 
 ```console
 $ opm init
@@ -21,7 +22,7 @@ import "pkg:github.com/laytan/odin-http"     // canonical path (libraries)
 
 ## Install
 
-opm needs `git` and the [Odin compiler](https://odin-lang.org/docs/install/) on `PATH`.
+opm needs `git` and `curl` on `PATH`. It also needs the [Odin compiler](https://odin-lang.org/docs/install/), unless the project pins one with [`[toolchain]`](#toolchains), in which case opm installs it.
 
 **macOS / Linux**
 
@@ -87,6 +88,9 @@ app = "src"
 [build]
 src = "src"                                # default package for build/run/test/check
 flags = ["-vet", "-strict-style"]          # always passed to the compiler
+
+[toolchain]                                # optional: pin the compiler (see Toolchains)
+version = "dev-2026-12"
 ```
 
 | Dependency key | Meaning |
@@ -138,9 +142,13 @@ Aliases come from local packages only: the root, workspace members, and path or 
 | `opm vendor [--remove]` | Copy locked sources into `opm_vendor/` (commit it for hermetic builds) |
 | `opm verify [--git]` | Re-hash cached sources against `odin.lock`. `--git` also re-derives every hash from its commit. |
 | `opm gc [--dry-run] [--now] [--git]` | Delete cache objects no registered project uses |
+| `opm toolchain use <version\|repo@tag>` | Pin the compiler in `odin.toml` and install it: `dev-2026-12`, `latest`, `github.com/you/odin@tag` |
+| `opm toolchain install [version]` / `which` / `list` / `remove <version>` | Manage installed compilers |
+| `opm toolchain trust\|untrust <repo>` | Allow a non-official compiler source on this machine |
+| `opm update --toolchain` | Re-resolve the pinned compiler release (moves `version = "latest"` forward) |
 | `opm upgrade [version] [--check]` | Update opm itself to the latest (or given) release |
 
-Global options: `-q`, `-v` (shows every git invocation), `-C <dir>`. Environment: `ODIN` (compiler executable), `OPM_CACHE` (cache directory).
+Global options: `-q`, `-v` (shows every git invocation), `-C <dir>`. Environment: `ODIN` (compiler executable; overrides a pinned toolchain), `OPM_CACHE` (cache directory), `GITHUB_TOKEN` (raises the GitHub API rate limit when resolving toolchains).
 
 ## Resolution
 
@@ -155,6 +163,62 @@ opm uses **Minimal Version Selection** (as in Go):
 
 `odin.lock` stores, for every package, its source, the requested ref, the exact commit, a SHA-256 content hash of the snapshot and the edges of the graph. It also stores `inputs`, a hash of everything that affects resolution. When the manifests change, `opm build` re-resolves automatically (unless `--locked`). When they don't, the lock is trusted as-is.
 
+## Toolchains
+
+A project can pin the compiler it builds with. `opm build` then installs it if it is missing, so a fresh clone needs only `opm`, `git` and `curl` (plus the system linker Odin uses).
+
+```toml
+[toolchain]
+version = "dev-2026-12"            # an official odin-lang/Odin release
+```
+
+```toml
+[toolchain]
+git = "github.com/zeronsh/odin"    # a fork with patches
+tag = "zsp-v0.1.0"                 # one of its GitHub releases
+```
+
+```console
+$ opm toolchain use dev-2026-12                       # official release
+$ opm toolchain use latest                            # newest official release, pinned by tag
+$ opm toolchain use github.com/zeronsh/odin@zsp-v0.1.0
+$ opm toolchain which                                 # the compiler this project uses
+```
+
+- **Lockfile.** `odin.lock` gains a `[toolchain]` section with the release tag, its commit, and the URL and SHA-256 of the compiler archive for *every* platform the release ships. A teammate on another OS gets an equally pinned artifact. Checksums come from GitHub's published asset digests. If a release has none, the first download is pinned and a warning says so.
+- **Installation.** The whole distribution (`odin`, `base/`, `core/`, `vendor/` and the bundled LLVM) is downloaded once per machine, verified, extracted and renamed atomically into `~/.cache/opm/toolchains/<sha256>/`. Projects share it, and its files are read-only. Builds run that `odin` with `ODIN_ROOT` pointing at it, so they never mix with a system install.
+- **Nothing implicit.** A missing pinned toolchain is installed, but never upgraded. `opm update --toolchain` re-resolves the release; with `version = "latest"` this moves to the newest release. `opm sync --locked` refuses any toolchain change, and `--offline` works once it is installed.
+- **Warm builds are unchanged.** The compiler path is part of `.opm/state`, so warm builds still make no network or git calls and add about 2 ms.
+- **Editors.** `opm env` prints `ODIN`/`ODIN_ROOT`, and `opm env --ols` sets `odin_command` in `ols.json`.
+- **Garbage collection.** `opm gc` deletes toolchains that no registered project uses. `opm toolchain remove <version>` deletes one explicitly.
+
+### Publishing a patched compiler
+
+A fork only needs GitHub releases whose assets follow Odin's naming, `odin-<os>-<arch>-<anything>.tar.gz` (`.zip` on Windows). Each archive holds the distribution, with `odin` and `core/` at its root or inside a single top-level directory. The official release workflow already produces these, so a fork of odin-lang/Odin can usually tag and run it. `os` is `linux`, `macos` or `windows` (also `ubuntu`, `darwin`); `arch` is `amd64` or `arm64` (also `x86_64`, `aarch64`).
+
+### Trust
+
+Only the **root** project's `[toolchain]` counts. Dependencies, including path dependencies and workspace members, can never select a compiler. Official `odin-lang/Odin` releases are trusted. Any other source must be trusted once per machine, because otherwise cloning a repository and running `opm build` would download and run a binary of the repository's choosing:
+
+```console
+$ opm toolchain trust github.com/zeronsh/odin     # `opm toolchain use` does this for you
+$ export OPM_TRUSTED_TOOLCHAINS=github.com/zeronsh/odin   # CI / containers
+```
+
+Artifact URLs must be release downloads of the declared repository, and every archive is checked against its locked SHA-256 before it is unpacked. Extraction is done by opm itself (no `tar`/`unzip`) and rejects absolute paths, `..`, device files, links that escape the tree, and writes through links.
+
+### Containers
+
+```dockerfile
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y ca-certificates curl git clang
+RUN curl -fsSL https://raw.githubusercontent.com/zeronsh/opm/main/install.sh | OPM_INSTALL_DIR=/usr/local/bin sh
+ENV OPM_TRUSTED_TOOLCHAINS=github.com/zeronsh/odin   # only for a non-official [toolchain]
+WORKDIR /src
+COPY . .
+RUN opm build --locked -out:/out/app
+```
+
 ## Storage
 
 ```text
@@ -162,6 +226,7 @@ opm uses **Minimal Version Selection** (as in Go):
 ├── git/<id>                 bare mirrors used for fetching
 ├── objects/<sha256>/<pkg>/  immutable, read-only package snapshots
 ├── index/                   (commit, subdir) → content hash
+├── toolchains/<sha256>/dist/ installed compilers (read-only)
 ├── projects/                registered projects (used by `opm gc`)
 └── tmp/                     staging; entries are renamed into place atomically
 
@@ -235,11 +300,12 @@ Private repositories work through your existing git setup: SSH keys, `ssh-agent`
 - **Integrity.** Every installed snapshot is checked against the lockfile's content hash, so a moved tag, force-pushed commit or tampered cache is a hard error. Cache files are read-only, which stops "go to definition" edits from silently changing a shared dependency. `opm verify` re-hashes everything, and `verify --git` re-derives each hash from its commit.
 - **Path safety.** Manifest `subdir`, `path` and `[collections]` values, module paths, lockfile entries and git tree entries are validated: no `..`, no absolute paths, no drive letters, no Windows device names in module paths, no case-colliding files. Symlinks inside packages are materialised as plain files. Cleanup never follows symlinks or junctions.
 - **Strict remote manifests.** Remote packages cannot declare path dependencies or overrides.
-- **Credentials.** URLs are redacted in all output.
+- **Credentials.** URLs are redacted in all output. `GITHUB_TOKEN` is passed to curl through a private header file, never on a command line, and only to `api.github.com`.
+- **Compilers.** Only the root project picks a compiler, non-official sources need explicit trust, and archives are checksum-verified and safely extracted (see *Toolchains*).
 
 ## Performance
 
-`opm build` reads `.opm/state`, `stat`s the recorded inputs (`odin.toml`, `odin.lock`, links, member and path manifests) and the linked source directories, then calls `exec` on the compiler. The test suite measures the overhead with `ODIN=/usr/bin/true` and requires it to stay below 10 ms. It is about 2–3 ms on an Apple-silicon Mac, most of which is process startup.
+`opm build` reads `.opm/state`, `stat`s the recorded inputs (`odin.toml`, `odin.lock`, links, member and path manifests), the linked source directories and the pinned compiler, then calls `exec` on the compiler. The test suite measures the overhead with `ODIN=/usr/bin/true` and requires it to stay below 10 ms. It is about 2–3 ms on an Apple-silicon Mac, most of which is process startup.
 
 If an input changed, opm falls back to the slow path: it re-checks the lockfile's `inputs` hash and re-resolves only if the dependency declarations actually changed. Merely touching `odin.toml` does not trigger resolution.
 
@@ -250,6 +316,7 @@ $ ./build.sh
 $ odin test tests/unit -define:ODIN_TEST_TRACK_MEMORY=false
 $ tests/e2e.sh    # needs git + odin; builds real projects against local git fixtures
 $ tests/install_test.sh   # install.sh + `opm upgrade` against a local fake release server
+$ tests/toolchain_test.sh # toolchains against a fake GitHub API (incl. malicious archives)
 ```
 
 Releasing opm: push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds
@@ -264,3 +331,5 @@ then publishes them with a `checksums.txt` as a GitHub release.
 - One major version of a module per build (Go would use `/v2` import paths for a second one).
 - Nested module paths (depending on both `a/b` and `a/b/c`) are rejected.
 - The `opm` CLI shells out to `git`; there is no built-in git implementation yet.
+- Toolchains come from GitHub releases only. Building a compiler fork from source, and letting libraries declare which compiler versions they support, are not implemented yet.
+- There is no official macOS/Intel Odin build, so `[toolchain]` with official releases does not work there (use `ODIN=...`).

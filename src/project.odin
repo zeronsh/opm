@@ -21,6 +21,7 @@ Project :: struct {
 	links:     map[string]string, // module -> absolute local path
 	cache:     ^Cache,
 	opm_dir:   string,
+	toolchain: Installed_Toolchain, // pinned compiler (empty: odin from PATH)
 }
 
 find_manifest_dir :: proc(start: string) -> (string, bool) {
@@ -102,6 +103,9 @@ load_project :: proc(cwd: string) -> (^Project, bool) {
 			}
 			if len(mm.overrides) > 0 {
 				warnf("%s: [overrides] are only honoured in the workspace root", mm.file)
+			}
+			if mm.toolchain.set {
+				warnf("%s: [toolchain] is only honoured in the workspace root", mm.file)
 			}
 			append(&p.members, mm)
 		}

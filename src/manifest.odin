@@ -51,6 +51,7 @@ Manifest :: struct {
 	build_flags: [dynamic]string,
 	members:     [dynamic]string,
 	workspace:   bool,
+	toolchain:   Toolchain_Spec, // honoured for the root project only
 	text:        string,
 }
 
@@ -151,6 +152,20 @@ parse_manifest :: proc(text: string, label: string, dir: string) -> (m: Manifest
 				}
 				append(&m.build_flags, s)
 			}
+		}
+	}
+
+	// Remote manifests may not choose an executable: [toolchain] is ignored.
+	if local {
+		if tv, has := toml_get(root, "toolchain"); has {
+			tt, is_t := tv.(^Toml_Table)
+			if !is_t {
+				errorf("%s:%d: toolchain must be a table: [toolchain] version = \"...\"", label, toml_line_of(root, "toolchain"))
+				return m, false
+			}
+			spec, sok := parse_toolchain_table(tt, label, toml_line_of(root, "toolchain"))
+			if !sok do return m, false
+			m.toolchain = spec
 		}
 	}
 

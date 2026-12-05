@@ -65,6 +65,29 @@ git_available :: proc() -> bool {
 	return ok && res.code == 0
 }
 
+// git_tag_commit returns the commit a remote tag points to (peeling
+// annotated tags) without fetching the repository.
+git_tag_commit :: proc(url, tag: string) -> (commit: string, ok: bool) {
+	ref := strings.concatenate({"refs/tags/", tag})
+	res, rok := git("", "ls-remote", "--tags", "--end-of-options", url, ref, strings.concatenate({ref, "^{}"}))
+	if !rok || res.code != 0 {
+		errorf("cannot list tags of %s: %s", redact_url(url), strings.trim_space(res.stderr))
+		return "", false
+	}
+	for line in strings.split_lines(res.stdout, context.temp_allocator) {
+		tab := strings.index_byte(line, '\t')
+		if tab < 0 do continue
+		name := line[tab + 1:]
+		if name == ref && commit == "" do commit = strings.clone(line[:tab])
+		if strings.has_suffix(name, "^{}") do commit = strings.clone(line[:tab])
+	}
+	if commit == "" {
+		errorf("tag %s does not exist in %s", tag, redact_url(url))
+		return "", false
+	}
+	return commit, true
+}
+
 repo_init :: proc(r: ^Repo) -> bool {
 	if file_exists(join(r.dir, "HEAD")) do return true
 	parent := parent_dir(r.dir)

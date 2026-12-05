@@ -4,8 +4,8 @@ package opm
 //
 // It reads .opm/state (written by the slow path), validates the recorded
 // fingerprints (size + mtime of odin.toml, odin.lock, links, member and path
-// manifests) and the existence of every linked source directory, then
-// exec()s the compiler. No TOML parsing, no hashing, no git, no network.
+// manifests) and the existence of every linked source directory and of the
+// pinned compiler, then exec()s the compiler. No TOML parsing, no hashing, no git, no network.
 
 import "core:os"
 import "core:strconv"
@@ -21,6 +21,8 @@ State_Pkg :: struct {
 
 State :: struct {
 	root: string,
+	odin: string, // pinned compiler ("" = odin from PATH)
+	odin_root: string,
 	cols: [dynamic]string, // "-collection:name=path"
 	pkgs: [dynamic]State_Pkg,
 }
@@ -92,6 +94,10 @@ parse_state :: proc(text: string, dir: string) -> (st: State, ok: bool) {
 			p := State_Pkg{dir = parts[0], src = parts[1], name = parts[2]}
 			for f in parts[3:] do append(&p.flags, f)
 			append(&st.pkgs, p)
+		case "t":
+			sep := strings.index_byte(val, '\t')
+			if sep < 0 do return st, false
+			st.odin, st.odin_root = val[:sep], val[sep + 1:]
 		case "cache":
 			if val != cache_root() do return st, false
 		}
@@ -99,15 +105,19 @@ parse_state :: proc(text: string, dir: string) -> (st: State, ok: bool) {
 	return st, !first && st.root != ""
 }
 
-compiler_path :: proc() -> string {
+// compiler_path: $ODIN overrides everything (including a pinned toolchain).
+compiler_path :: proc(pinned := "") -> string {
 	if v, ok := os.lookup_env("ODIN", context.allocator); ok && v != "" do return v
-	return "odin"
+	return pinned != "" ? pinned : "odin"
 }
 
 @(private = "file")
 build_argv :: proc(st: ^State, p: ^State_Pkg, cmd: string, args: []string) -> []string {
 	argv: [dynamic]string
-	append(&argv, compiler_path(), cmd)
+	odin := compiler_path(st.odin)
+	// A pinned compiler always uses its own base/core/vendor.
+	if odin == st.odin && st.odin_root != "" do os.set_env("ODIN_ROOT", st.odin_root)
+	append(&argv, odin, cmd)
 	rest := args
 	target := ""
 	if len(rest) > 0 && !strings.has_prefix(rest[0], "-") {

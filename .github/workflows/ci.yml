@@ -29,6 +29,24 @@ jobs:
       - name: Install / upgrade tests
         if: runner.os != 'Windows'
         run: tests/install_test.sh
+      - name: Toolchain tests
+        if: runner.os != 'Windows'
+        run: tests/toolchain_test.sh
+      - name: Real toolchain (official release from GitHub)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OPM="$PWD/opm"; [ "$RUNNER_OS" = Windows ] && OPM="$PWD/opm.exe"
+          export OPM_CACHE="$RUNNER_TEMP/opm-cache"
+          mkdir -p "$RUNNER_TEMP/tc" && cd "$RUNNER_TEMP/tc"
+          printf 'package main\nimport "core:fmt"\nmain :: proc() { fmt.println("built by", ODIN_VERSION) }\n' > main.odin
+          printf '[package]\nname = "tc"\n\n[toolchain]\nversion = "dev-2026-12"\n' > odin.toml
+          "$OPM" run | tee out.txt
+          grep -q "built by dev-2026-12" out.txt
+          "$OPM" toolchain which
+          "$OPM" toolchain list
+          "$OPM" sync --locked --offline
       - name: Windows smoke test
         if: runner.os == 'Windows'
         shell: pwsh

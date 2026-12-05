@@ -3,9 +3,8 @@ package opm
 // `opm upgrade`: replace the running executable with a released build.
 //
 // Releases are plain binaries attached to GitHub releases together with a
-// checksums.txt (sha256). Downloads use the system `curl` (shipped with
-// macOS, Windows 10+ and virtually every Linux distribution), so opm needs
-// no TLS implementation of its own. The new binary is verified, executed once
+// checksums.txt (sha256), downloaded with curl (see net.odin). The new
+// binary is verified, executed once
 // (`--version`) and then atomically renamed over the old one.
 
 import "core:fmt"
@@ -43,24 +42,10 @@ releases_url :: proc() -> string {
 	return RELEASES_URL
 }
 
-@(private = "file")
-curl :: proc(args: ..string) -> (Cmd_Result, bool) {
-	cmd: [dynamic]string
-	append(&cmd, "curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2")
-	if strings.has_prefix(releases_url(), "https://") do append(&cmd, "--proto", "=https", "--tlsv1.2")
-	append(&cmd, ..args)
-	res, ok := run_cmd(cmd[:], capture = true)
-	if !ok {
-		errorf("curl is required for `opm upgrade` but could not be run")
-		return res, false
-	}
-	return res, res.code == 0
-}
-
 // latest_release_tag follows the /releases/latest redirect (no API token or
 // rate limit involved).
 latest_release_tag :: proc() -> (string, bool) {
-	res, ok := curl("--head", "--output", DEV_NULL, "--write-out", "%{url_effective}", fmt.tprintf("%s/latest", releases_url()))
+	res, ok := curl(fmt.tprintf("%s/latest", releases_url()), "--head", "--output", DEV_NULL, "--write-out", "%{url_effective}")
 	if !ok {
 		errorf("cannot determine the latest release: %s", strings.trim_space(res.stderr))
 		return "", false
@@ -135,14 +120,14 @@ cmd_upgrade :: proc(args: []string) -> int {
 	defer os.remove(sums)
 	base := fmt.tprintf("%s/download/%s", releases_url(), tag)
 	status("Downloading", "opm %s (%s)", tag, asset)
-	if res, ok := curl("--output", tmp, fmt.tprintf("%s/%s", base, asset)); !ok {
+	if res, ok := curl(fmt.tprintf("%s/%s", base, asset), "--output", tmp); !ok {
 		errorf("download failed: %s", strings.trim_space(res.stderr))
 		if strings.contains(res.stderr, "ermission") || strings.contains(res.stderr, "Failed to open") || strings.contains(res.stderr, "Failed writing") {
 			hintf("%s is not writable; re-run the installer or use sudo", parent_dir(exe))
 		}
 		return 1
 	}
-	if res, ok := curl("--output", sums, fmt.tprintf("%s/checksums.txt", base)); !ok {
+	if res, ok := curl(fmt.tprintf("%s/checksums.txt", base), "--output", sums); !ok {
 		errorf("cannot download checksums.txt: %s", strings.trim_space(res.stderr))
 		return 1
 	}

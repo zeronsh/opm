@@ -317,12 +317,22 @@ cmd_remove :: proc(args: []string) -> int {
 // --- update / sync -----------------------------------------------------------------
 
 cmd_update :: proc(args: []string) -> int {
-	f, fok := parse_flags(args, {}, {"offline"})
+	f, fok := parse_flags(args, {}, {"offline", "toolchain"})
 	if !fok do return 1
 	p, ok := open_project()
 	if !ok do return 1
 	opts := Sync_Options{offline = f.bools["offline"]}
-	if len(f.positional) == 0 {
+	if f.bools["toolchain"] {
+		if !p.manifest.toolchain.set {
+			errorf("%s has no [toolchain] to update", p.manifest.file)
+			hintf("pin one with `opm toolchain use <version>`")
+			return 1
+		}
+		opts.update_toolchain = true
+	}
+	if f.bools["toolchain"] && len(f.positional) == 0 {
+		// Only the compiler.
+	} else if len(f.positional) == 0 {
 		opts.update_all = true
 	} else {
 		if !p.has_lock {
@@ -548,7 +558,9 @@ cmd_env :: proc(args: []string) -> int {
 		for c in cols do fmt.printf("-collection:%s=%s\n", c.name, c.path)
 	case f.bools["json"]:
 		b := strings.builder_make()
-		fmt.sbprintf(&b, "{{\n  \"root\": %s,\n  \"cache\": %s,\n  \"collections\": [\n", json_str(p.root), json_str(p.cache.root))
+		fmt.sbprintf(&b, "{{\n  \"root\": %s,\n  \"cache\": %s,\n", json_str(p.root), json_str(p.cache.root))
+		if p.toolchain.exe != "" do fmt.sbprintf(&b, "  \"odin\": %s,\n  \"odin_root\": %s,\n", json_str(p.toolchain.exe), json_str(p.toolchain.root))
+		strings.write_string(&b, "  \"collections\": [\n")
 		for c, i in cols {
 			fmt.sbprintf(&b, "    {{ \"name\": %s, \"path\": %s }}%s\n", json_str(c.name), json_str(c.path), i < len(cols) - 1 ? "," : "")
 		}
@@ -557,6 +569,10 @@ cmd_env :: proc(args: []string) -> int {
 	case f.bools["ols"]:
 		return write_ols(p, cols[:])
 	case:
+		if p.toolchain.exe != "" {
+			fmt.printf("ODIN=%s\n", p.toolchain.exe)
+			fmt.printf("ODIN_ROOT=%s\n", p.toolchain.root)
+		}
 		fmt.printf("OPM_ROOT=%s\n", p.root)
 		fmt.printf("OPM_CACHE=%s\n", p.cache.root)
 		fmt.printf("OPM_LOCK=%s\n", join(p.root, LOCK_FILE))
@@ -640,6 +656,12 @@ write_ols :: proc(p: ^Project, cols: []Collection_Entry) -> int {
 		append(&arr, o)
 	}
 	root["collections"] = arr
+	// OLS runs this compiler (and uses its core library) for the project.
+	if p.toolchain.exe != "" {
+		root["odin_command"] = json.String(p.toolchain.exe)
+	} else if cmd, has := root["odin_command"].(json.String); has && strings.contains(string(cmd), join(p.cache.root, "toolchains")) {
+		delete_key(&root, "odin_command")
+	}
 	b := strings.builder_make()
 	json_write_value(&b, root, 0)
 	strings.write_byte(&b, '\n')
@@ -865,6 +887,7 @@ cmd_gc :: proc(args: []string) -> int {
 	defer file_unlock(&glock)
 	keep_objects := make(map[string]bool)
 	keep_repos := make(map[string]bool)
+	keep_toolchains := make(map[string]bool)
 	projects, _ := os.read_all_directory_by_path(c.projects, context.allocator)
 	n_projects := 0
 	for e in projects {
@@ -887,10 +910,20 @@ cmd_gc :: proc(args: []string) -> int {
 				keep_objects[strings.trim_prefix(pkg.hash, "sha256-")] = true
 				keep_repos[repo_id(pkg.git)] = true
 			}
+			if l.has_toolchain {
+				for _, a in l.toolchain.artifacts do if a.sha256 != "" do keep_toolchains[a.sha256[7:]] = true
+			}
 		}
 		// Objects referenced by the active graph (links may add packages).
 		if state, ok := read_file(join(root, OPM_DIR, "state")); ok {
 			for line in strings.split_lines(state) {
+				if strings.has_prefix(line, "t\t") {
+					tdir := join(c.root, "toolchains")
+					if exe := line[2:]; strings.has_prefix(exe, tdir) {
+						rel := strings.trim_left(exe[len(tdir):], "/\\")
+						if i := strings.index_any(rel, "/\\"); i >= 0 do keep_toolchains[rel[:i]] = true
+					}
+				}
 				if strings.has_prefix(line, "e\t") {
 					dir := line[2:]
 					if strings.has_prefix(dir, c.objects) {
@@ -915,6 +948,17 @@ cmd_gc :: proc(args: []string) -> int {
 			} else {
 				safe_remove_all(join(c.objects, e.name))
 			}
+		}
+	}
+	toolchains_removed := 0
+	for t in installed_toolchains(c) {
+		if t.key in keep_toolchains || time.diff(t.modified, time.now()) < grace do continue
+		toolchains_removed += 1
+		if dry {
+			fmt.printf("would remove %s (toolchain %s)\n", t.dir, toolchain_display(t.module, t.tag))
+		} else {
+			safe_remove_all(t.dir)
+			os.remove(join(c.root, "toolchains", fmt.tprintf("%s.lock", t.key)))
 		}
 	}
 	// Index entries pointing at removed objects, and stale staging dirs.
@@ -946,6 +990,6 @@ cmd_gc :: proc(args: []string) -> int {
 			}
 		}
 	}
-	status(dry ? "Would remove" : "Removed", "%d object(s), %d git mirror(s); kept %d object(s) used by %d project(s)", removed, repos_removed, kept, n_projects)
+	status(dry ? "Would remove" : "Removed", "%d object(s), %d git mirror(s), %d toolchain(s); kept %d object(s) used by %d project(s)", removed, repos_removed, toolchains_removed, kept, n_projects)
 	return 0
 }

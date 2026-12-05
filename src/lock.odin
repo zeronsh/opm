@@ -40,9 +40,11 @@ Lock_Package :: struct {
 }
 
 Lock :: struct {
-	version:  int,
-	inputs:   string,
-	packages: [dynamic]Lock_Package,
+	version:       int,
+	inputs:        string,
+	packages:      [dynamic]Lock_Package,
+	toolchain:     Lock_Toolchain,
+	has_toolchain: bool,
 }
 
 lock_find :: proc(l: ^Lock, module: string) -> ^Lock_Package {
@@ -103,6 +105,10 @@ parse_lock :: proc(text: string, root_dir: string, label: string) -> (l: Lock, o
 		return l, false
 	}
 	l.inputs, _ = toml_get_string(t, "inputs")
+	if tt, has_tc := toml_get_table(t, "toolchain"); has_tc {
+		l.toolchain = parse_lock_toolchain(tt, label) or_return
+		l.has_toolchain = true
+	}
 	arr, has := toml_get_array(t, "package")
 	if !has do return l, true
 	for item in arr.items {
@@ -229,5 +235,6 @@ write_lock_string :: proc(l: ^Lock, root_dir: string) -> string {
 			strings.write_string(&b, "]\n")
 		}
 	}
+	if l.has_toolchain do write_lock_toolchain(&b, &l.toolchain)
 	return strings.to_string(b)
 }

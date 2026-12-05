@@ -12,6 +12,7 @@ Sync_Options :: struct {
 	force:      bool, // re-resolve even if the lock looks current
 	update_all: bool,
 	update:     map[string]bool,
+	update_toolchain: bool,
 	quiet:      bool,
 }
 
@@ -42,6 +43,12 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 	plock, lok := file_lock(join(p.opm_dir, "lock"))
 	if !lok do return {}, false
 	defer file_unlock(&plock)
+
+	// The compiler first: it is independent of the package graph, and a
+	// project whose toolchain cannot be installed should fail fast.
+	inst, tc_changed, tok := sync_toolchain(p, opts)
+	if !tok do return {}, false
+	p.toolchain = inst
 
 	inputs := compute_inputs(p)
 	updating := opts.update_all || len(opts.update) > 0
@@ -77,17 +84,23 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 		if !rok do return {}, false
 		if !install_graph(p, &g) do return {}, false
 		g.inputs = inputs
-		text := write_lock_string(&g, p.root)
+		g.toolchain = p.lock.toolchain
+		g.has_toolchain = p.lock.has_toolchain
 		old := p.has_lock ? &p.lock : nil
 		report_changes(old, &g)
+		p.lock = g
+		p.has_lock = true
+		tc_changed = true
+	} else {
+		if !install_graph(p, &p.lock) do return {}, false
+	}
+	if tc_changed {
+		text := write_lock_string(&p.lock, p.root)
 		if text != p.lock_text {
 			if !write_file_atomic(join(p.root, LOCK_FILE), text) do return {}, false
 			p.lock_text = text
 		}
-		p.lock = g
 		p.has_lock = true
-	} else {
-		if !install_graph(p, &p.lock) do return {}, false
 	}
 
 	active = p.lock
@@ -322,7 +335,7 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 
 // --- warm-build state -------------------------------------------------------------
 
-STATE_MAGIC :: "opm-state 2"
+STATE_MAGIC :: "opm-state 3"
 
 fingerprint_line :: proc(b: ^strings.Builder, path: string) {
 	fmt.sbprintf(b, "f\t%s\t%s\n", recorded_fingerprint(path), path)
@@ -345,6 +358,10 @@ write_state :: proc(p: ^Project, g: ^Lock, cols: []Collection_Entry, targets: []
 		if pkg.source == .Path do fingerprint_line(&b, join(pkg.path, MANIFEST_FILE))
 	}
 	for t in targets do fmt.sbprintf(&b, "e\t%s\n", t)
+	if p.toolchain.exe != "" {
+		fmt.sbprintf(&b, "e\t%s\n", p.toolchain.exe)
+		fmt.sbprintf(&b, "t\t%s\t%s\n", p.toolchain.exe, p.toolchain.root)
+	}
 	for c in cols do fmt.sbprintf(&b, "c\t%s\t%s\n", c.name, c.path)
 	write_pkg :: proc(b: ^strings.Builder, m: ^Manifest) {
 		src := m.build_src != "" ? clean(join(m.dir, from_slash(m.build_src))) : ""

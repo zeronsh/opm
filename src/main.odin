@@ -19,6 +19,7 @@ Project
         --path <dir>            local path dependency
   remove <name>...            Remove dependencies
   update [name...]            Move dependencies to their newest compatible versions
+        --toolchain             re-resolve the pinned compiler release instead
   sync [--locked] [--offline] Resolve, lock and install dependencies
   tree                        Show the dependency graph
   why <name>                  Show why a package is in the graph
@@ -28,6 +29,11 @@ Build (compiler arguments are forwarded to odin unchanged)
   run   [pkg] [args...]       odin run
   test  [pkg] [args...]       odin test
   check [pkg] [args...]       odin check
+
+Compiler
+  toolchain use <version>     Pin the compiler: dev-2026-12, latest, github.com/you/odin@tag
+  toolchain install|which|list|remove|trust
+                              Manage installed compilers (opm toolchain help)
 
 Local development
   link <name> <dir>           Use a local checkout instead of the locked source
@@ -45,7 +51,7 @@ Global options
   -q, --quiet    -v, --verbose    -C <dir>    --version
 
 Environment
-  ODIN        compiler executable (default: odin)
+  ODIN        compiler executable (default: the pinned toolchain, else odin)
   OPM_CACHE   cache directory (default: ~/.cache/opm)
 
 Install / update: https://github.com/zeronsh/opm#install
@@ -122,6 +128,8 @@ main :: proc() {
 		fmt.print(USAGE)
 	case "version", "--version", "-V":
 		fmt.printf("opm %s\n", VERSION)
+	case "toolchain", "tc":
+		code = cmd_toolchain(rest)
 	case "upgrade", "self-update":
 		code = cmd_upgrade(rest)
 	case:

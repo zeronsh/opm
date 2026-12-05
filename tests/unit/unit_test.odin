@@ -347,3 +347,58 @@ review_regressions :: proc(t: ^testing.T) {
 	_, ok = opm.parse_manifest("[dependencies]\naux = { git = \"https://h.com/a/b\" }\n", "local", "/proj")
 	testing.expect(t, !ok)
 }
+
+@(test)
+archive_entry_paths :: proc(t: ^testing.T) {
+	good := [][2]string{{"odin", "odin"}, {"./a/b/", "a/b"}, {"a/./b", "a/b"}, {"./", ""}, {"dist/core/fmt.odin", "dist/core/fmt.odin"}}
+	for g in good {
+		p, ok := opm.archive_entry_path(g[0])
+		testing.expectf(t, ok && p == g[1], "%q -> %q %v (want %q)", g[0], p, ok, g[1])
+	}
+	for b in ([]string{"../x", "a/../../x", "/etc/passwd", "C:/x", "a\\..\\x", "a/\x00b", "a//b"}) {
+		_, ok := opm.archive_entry_path(b)
+		testing.expectf(t, !ok, "%q should be rejected", b)
+	}
+}
+
+@(test)
+toolchain_assets :: proc(t: ^testing.T) {
+	assets := []opm.Release_Asset{
+		{name = "odin-linux-amd64-dev-2026-12.tar.gz"},
+		{name = "odin-linux-arm64-dev-2026-12.tar.gz"},
+		{name = "odin-macos-arm64-dev-2026-12.tar.gz"},
+		{name = "odin-windows-amd64-dev-2026-12.zip"},
+		{name = "odin-ubuntu-amd64-dev-2024-01.zip"},
+		{name = "ols-x86_64-darwin.zip"},
+		{name = "checksums.txt"},
+	}
+	a, ok, amb := opm.match_asset(assets, "linux-amd64")
+	testing.expect(t, ok && !amb && a.name == "odin-linux-amd64-dev-2026-12.tar.gz", "linux-amd64 prefers .tar.gz")
+	a, ok, _ = opm.match_asset(assets, "windows-amd64")
+	testing.expect(t, ok && a.name == "odin-windows-amd64-dev-2026-12.zip", "windows-amd64")
+	_, ok, _ = opm.match_asset(assets, "macos-amd64")
+	testing.expect(t, !ok, "ols asset must not match macos-amd64")
+	fork := []opm.Release_Asset{{name = "odin_zsp_x86_64_linux.tgz"}}
+	a, ok, _ = opm.match_asset(fork, "linux-amd64")
+	testing.expect(t, ok, "x86_64/underscore naming")
+}
+
+@(test)
+toolchain_specs :: proc(t: ^testing.T) {
+	s, ok := opm.parse_toolchain_spec("dev-2026-12")
+	testing.expect(t, ok && s.module == opm.OFFICIAL_TOOLCHAIN && s.tag == "dev-2026-12", "official tag")
+	s, ok = opm.parse_toolchain_spec("latest")
+	testing.expect(t, ok && s.tag == "", "latest")
+	s, ok = opm.parse_toolchain_spec("github.com/zeronsh/odin@zsp-v0.1.0")
+	testing.expect(t, ok && s.module == "github.com/zeronsh/odin" && s.tag == "zsp-v0.1.0", "fork with tag")
+	s, ok = opm.parse_toolchain_spec("https://github.com/zeronsh/odin.git")
+	testing.expect(t, ok && s.module == "github.com/zeronsh/odin" && s.tag == "", "fork URL")
+	for bad in ([]string{"gitlab.com/a/b@v1", "github.com/a@v1", "dev 2026", "-x", "a/../b@v1"}) {
+		_, bok := opm.parse_toolchain_spec(bad)
+		testing.expectf(t, !bok, "%q should be rejected", bad)
+	}
+	testing.expect(t, opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/odin-lang/Odin/releases/download/dev-2026-12/odin-linux-amd64-dev-2026-12.tar.gz"), "release URL")
+	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/evil/Odin/releases/download/x/odin.tar.gz"), "other repo")
+	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/odin-lang/Odin/releases/download/../../../evil/x.tgz"), "traversal")
+	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "http://github.com/odin-lang/Odin/releases/download/x/odin.tar.gz"), "plain http")
+}
