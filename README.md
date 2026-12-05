@@ -194,7 +194,9 @@ $ opm toolchain which                                 # the compiler this projec
 
 ### Publishing a patched compiler
 
-A fork only needs GitHub releases whose assets follow Odin's naming, `odin-<os>-<arch>-<anything>.tar.gz` (`.zip` on Windows). Each archive holds the distribution, with `odin` and `core/` at its root or inside a single top-level directory. The official release workflow already produces these, so a fork of odin-lang/Odin can usually tag and run it. `os` is `linux`, `macos` or `windows` (also `ubuntu`, `darwin`); `arch` is `amd64` or `arm64` (also `x86_64`, `aarch64`).
+A fork needs GitHub releases whose assets follow Odin's naming, `odin-<os>-<arch>-<anything>.tar.gz` (`.zip` on Windows). Each archive holds the distribution, with `odin` and `core/` at its root or inside a single top-level directory. `os` is `linux`, `macos` or `windows` (also `ubuntu`, `darwin`); `arch` is `amd64` or `arm64` (also `x86_64`, `aarch64`).
+
+[`contrib/odin-fork-release.yml`](contrib/odin-fork-release.yml) produces exactly that. Copy it into your fork's `.github/workflows/` and push a tag. It builds Linux amd64/arm64, macOS arm64 and Windows amd64 with the same steps as upstream's nightly workflow, then publishes the release. (It is adapted from upstream's workflow; opm's own CI does not run it.)
 
 ### Trust
 

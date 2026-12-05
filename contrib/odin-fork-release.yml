@@ -1,0 +1,140 @@
+# Release workflow for a patched Odin compiler, usable as an opm toolchain.
+#
+# Copy this file into your Odin fork as .github/workflows/opm-release.yml and
+# push a tag (e.g. `git tag zsp-v0.1.0 && git push origin zsp-v0.1.0`). It
+# builds the compiler distribution for Linux (amd64, arm64), macOS (arm64) and
+# Windows (amd64) and publishes them as a GitHub release with the asset names
+# opm expects:
+#
+#   odin-linux-amd64-<tag>.tar.gz   odin-macos-arm64-<tag>.tar.gz
+#   odin-linux-arm64-<tag>.tar.gz   odin-windows-amd64-<tag>.zip
+#
+# Projects then pin it with:
+#
+#   [toolchain]
+#   git = "github.com/<you>/odin"
+#   tag = "<tag>"
+#
+# The build steps mirror odin-lang/Odin's .github/workflows/nightly.yml; if
+# your fork is based on an older Odin and they fail, compare with the
+# nightly.yml in your fork.
+
+name: Release toolchain
+
+on:
+  push:
+    tags: ["*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - name: Build
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          ./build.bat 1 1
+      - name: Package
+        shell: bash
+        run: |
+          NAME="odin-windows-amd64-${GITHUB_REF_NAME//\//-}"
+          rm -f bin/llvm/windows/LLVM-C.lib
+          mkdir "$NAME"
+          cp odin.exe LICENSE LLVM-C.dll "$NAME"
+          cp -r shared base core vendor bin examples "$NAME"
+          7z a -tzip "$NAME.zip" "$NAME" > /dev/null
+          "$NAME/odin.exe" version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64
+          path: odin-windows-amd64-*.zip
+
+  linux:
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      DOCKER_IMAGE: ${{ matrix.arch == 'amd64' && 'alpine:3.24' || 'arm64v8/alpine:3.24' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - name: Build (static, in Alpine)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src $DOCKER_IMAGE sh -c '
+            apk add --no-cache \
+              musl-dev llvm20-dev clang20 build-base git mold lz4 \
+              libxml2-static llvm20-static zlib-static zstd-static \
+              make &&
+            git config --global --add safe.directory /src &&
+            ./ci/build_linux_static.sh
+          '
+      - name: Package
+        run: |
+          NAME="odin-linux-$ARCH-${GITHUB_REF_NAME//\//-}"
+          mkdir "$NAME"
+          cp odin LICENSE "$NAME"
+          cp -r shared base core vendor examples "$NAME"
+          ./ci/remove_windows_binaries.sh "$NAME"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          "$NAME/odin" run examples/demo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: odin-linux-*.tar.gz
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - name: Install LLVM
+        run: |
+          brew update
+          brew install llvm@20 dylibbundler lld@20
+          brew link llvm@20
+      - name: Build
+        run: CXXFLAGS="-L/usr/lib/system -L/usr/lib" make nightly
+      - name: Package
+        run: |
+          NAME="odin-macos-arm64-${GITHUB_REF_NAME//\//-}"
+          mkdir "$NAME"
+          cp odin LICENSE "$NAME"
+          cp -r shared base core vendor examples "$NAME"
+          ./ci/remove_windows_binaries.sh "$NAME"
+          dylibbundler -b -x "$NAME/odin" -d "$NAME/libs" -od -p @executable_path/libs
+          COPYFILE_DISABLE=1 tar -czf "$NAME.tar.gz" "$NAME"
+          "$NAME/odin" run examples/demo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: odin-macos-*.tar.gz
+
+  release:
+    needs: [windows, linux, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > checksums.txt && cat checksums.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --notes "Odin toolchain for opm: \`[toolchain] git = \"github.com/$GITHUB_REPOSITORY\"\`, \`tag = \"$GITHUB_REF_NAME\"\`"
