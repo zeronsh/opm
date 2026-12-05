@@ -264,12 +264,14 @@ manifest_editing :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 }
 
+ROOT :: "C:\\proj" when ODIN_OS == .Windows else "/proj"
+
 @(test)
 lock_roundtrip :: proc(t: ^testing.T) {
 	l: opm.Lock
 	l.version = opm.LOCK_VERSION
 	l.inputs = "sha256-abc"
-	root := opm.Lock_Package{module = "local/app", name = "app", source = .Root, path = "/proj"}
+	root := opm.Lock_Package{module = "local/app", name = "app", source = .Root, path = ROOT}
 	append(&root.deps, "github.com/z/zgx")
 	dep := opm.Lock_Package {
 		module   = "github.com/z/zgx",
@@ -283,10 +285,10 @@ lock_roundtrip :: proc(t: ^testing.T) {
 	append(&dep.aliases, "zgx")
 	append(&dep.collections, opm.Collection{"zgx_assets", "assets"})
 	append(&l.packages, dep, root)
-	text := opm.write_lock_string(&l, "/proj")
+	text := opm.write_lock_string(&l, ROOT)
 	testing.expect(t, !strings.contains(text, "secret"))
 	testing.expect(t, strings.index(text, "local/app") < strings.index(text, "github.com/z/zgx\"\nsource"))
-	l2, ok := opm.parse_lock(text, "/proj", "odin.lock")
+	l2, ok := opm.parse_lock(text, ROOT, "odin.lock")
 	testing.expect(t, ok)
 	testing.expect_value(t, len(l2.packages), 2)
 	p := opm.lock_find(&l2, "github.com/z/zgx")
@@ -297,7 +299,7 @@ lock_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, p.git, "https://github.com/z/zgx")
 		testing.expect_value(t, p.collections[0].path, "assets")
 	}
-	testing.expect_value(t, opm.write_lock_string(&l2, "/proj"), text)
+	testing.expect_value(t, opm.write_lock_string(&l2, ROOT), text)
 }
 
 @(test)

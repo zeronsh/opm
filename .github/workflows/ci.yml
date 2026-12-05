@@ -26,6 +26,10 @@ jobs:
       - name: End-to-end tests
         if: runner.os != 'Windows'
         run: tests/e2e.sh
+      - name: Windows smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tests/smoke_windows.ps1
       - name: Cross-check other targets
         if: runner.os == 'Linux'
         run: |
