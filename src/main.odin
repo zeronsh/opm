@@ -13,7 +13,8 @@ Usage: opm <command> [options]
 Project
   init [dir] [--lib]          Create odin.toml (and src/main.odin) in a directory
   add <spec> [options]        Add a dependency, e.g. github.com/zeronsh/zgx@v0.3.0
-        --name <alias>          import alias (libs:<alias>); default: repo name
+        --name <alias>          import name (lib:<alias>); default: repo name.
+                                A repository with [exports] adds lib:<export> for each package
         --branch <b> | --rev <sha> | --tag <t>
         --subdir <dir>          package lives in a monorepo subdirectory
         --path <dir>            local path dependency

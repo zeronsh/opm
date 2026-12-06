@@ -101,9 +101,9 @@ cache_repo :: proc(c: ^Cache, url: string) -> ^Repo {
 
 // Objects are laid out as objects/<sha256>/<package-name>/. Odin derives the
 // default import name of a package from the *resolved* directory name, and
-// both pkg: and libs: imports must resolve to one real directory so that
+// both pkg: and lib: imports must resolve to one real directory so that
 // their types unify. Naming that directory after the package's declared
-// `package` clause makes `import "libs:zsp"` and
+// `package` clause makes `import "lib:zsp"` and
 // `import "pkg:github.com/zeronsh/zeron-state-protocol"` both import `zsp`.
 object_dir :: proc(c: ^Cache, hash: string) -> string {
 	return join(c.objects, strings.trim_prefix(hash, "sha256-"))

@@ -16,7 +16,7 @@ $ opm run
 ```
 
 ```odin
-import "libs:http"                          // convenient alias (applications)
+import "lib:http"                           // short name (applications)
 import "pkg:github.com/laytan/odin-http"     // canonical path (libraries)
 ```
 
@@ -77,6 +77,11 @@ rivet = { git = "https://github.com/zeronsh/rivet", rev = "a1b2c3d" }
 geom  = { git = "https://github.com/zeronsh/mono", subdir = "libs/geom", version = "v1.0.0" }
 local = { path = "../local-lib" }
 short = "github.com/zeronsh/zgx@v0.3.0"   # string shorthand
+odinlibs = { git = "https://github.com/acme/odinlibs", version = "v1.1.0" }   # has [exports], see Imports
+
+[exports]                                  # optional: packages this repository offers under lib:
+async = "./async"
+http  = "./http"
 
 [overrides]                                # root package only
 "github.com/zeronsh/rivet" = { version = "v0.4.0" }
@@ -104,8 +109,9 @@ version = "dev-2026-12"
 | `subdir` | The package lives in a monorepo subdirectory. Version tags may be prefixed Go-style (`libs/geom/v1.0.0`) or plain. |
 | `path` | A local directory. Allowed only in local packages. A remote manifest may combine `path` with `git` + `version`, and remote consumers then use the git source. |
 | `module` | Override the canonical module path. By default it is derived from the URL plus `subdir`. |
+| `packages` | For a dependency with `[exports]`: which exported packages to import, as a list (`["http", "nbio"]`) or a renaming table (`{ web = "http" }`). Default: all of them. |
 
-The dependency key (`zgx`) is the import alias, `libs:zgx`. It must be a valid Odin identifier.
+For a dependency without `[exports]`, the key (`zgx`) is its import name, `lib:zgx`. It must be a valid Odin identifier.
 
 ## Imports
 
@@ -113,17 +119,58 @@ Every dependency has a **canonical module path** derived from its git URL: `http
 
 ```odin
 import "pkg:github.com/zeronsh/zgx"
+import "pkg:github.com/acme/odinlibs/http"   // a package inside a repository
 ```
 
-Applications can use the shorter aliases declared in their own manifest:
+Applications use short names from the `lib:` collection:
 
 ```odin
-import "libs:zgx"
+import "lib:zgx"
+import "lib:http"
+import "lib:websocket"
 ```
 
-Both forms resolve to the **same real directory**, so Odin treats them as one package and types unify across them. The directory is named after the package's `package` clause. A repository called `zeron-state-protocol` that declares `package zsp` is therefore imported as `zsp` through either path. Odin derives default import names from the resolved directory name.
+Both forms resolve to one directory, so Odin treats them as one package and types unify across them. (`libs:` is still accepted as an older spelling of `lib:`.)
 
-Aliases come from local packages only: the root, workspace members, and path or linked packages. If two of them use one alias for different modules, that is an explicit error, and so are two dependencies defining the same `[collections]` name differently.
+### Packages within a repository: `[exports]`
+
+A repository can hold several packages and offer each one under its own name, so consumers never see the repository's name:
+
+```toml
+# odinlibs/odin.toml
+[exports]
+async     = "./async"
+http      = "./http"
+websocket = "./websocket"
+nbio      = "./nbio"
+```
+
+`opm add github.com/acme/odinlibs` then gives you `lib:async`, `lib:http`, `lib:websocket` and `lib:nbio`. opm fetches and stores the repository once, however many of its packages you import. To take only some of them, or rename one, use `packages`:
+
+```toml
+odinlibs = { git = "https://github.com/acme/odinlibs", version = "v1.1.0", packages = ["http", "websocket"] }
+odinlibs = { git = "https://github.com/acme/odinlibs", version = "v1.1.0", packages = { web = "http" } }
+```
+
+The generated layout is:
+
+```text
+.opm/
+├── pkg/github.com/acme/odinlibs → cache snapshot (one per commit)
+└── lib/
+    ├── http      → …/odinlibs/http
+    ├── websocket → …/odinlibs/websocket
+    ├── nbio      → …/odinlibs/nbio
+    └── internal  → …/odinlibs/internal   (implicit, see below)
+```
+
+**Relative imports inside a repository keep working.** Odin resolves `import "../nbio"` from the path it reached the package by, so from `.opm/lib/http` it means `.opm/lib/nbio`, not the repository's `nbio` directory. opm reads the imports of every exported package and also links into `lib/` each sibling directory they reach this way, such as an unexported `internal/`. This is checked on macOS, Linux and Windows (symlinks and junctions).
+
+**Name collisions are errors, never silent.** If two dependencies want the same `lib:` name, opm stops and suggests a rename (`packages = { other_http = "http" }`). The same applies when a library's relative import needs a name that your project already uses for something else, because the build would otherwise compile the wrong code.
+
+**Guidance for library authors:** inside your repository, use relative imports between packages. For other repositories, use canonical `pkg:` imports. `lib:` names belong to the application. A relative import that climbs out of `lib/`, such as `../../util` from an export at `net/http`, cannot work through `lib:`; opm warns and suggests the `pkg:` path.
+
+`lib:` names come from local packages only: the root, workspace members, and path or linked packages. Libraries' own dependencies are reachable through `pkg:`.
 
 ## Commands
 
@@ -237,7 +284,7 @@ project/
 ├── odin.lock                commit this
 ├── .opm/                    generated, self-ignoring
 │   ├── pkg/github.com/…     → links into the cache (the `pkg` collection)
-│   ├── libs/<alias>         → links into the cache (the `libs` collection)
+│   ├── lib/<name>           → links into the cache (the `lib` collection; `libs` too)
 │   ├── links.toml           local `opm link` overrides (never committed)
 │   └── state                warm-build fingerprint + compiler flags
 └── src/
@@ -273,12 +320,12 @@ $ opm unlink zgx          # back to the locked version
 - Edits in the linked checkout are visible immediately.
 - If the linked package's own `odin.toml` changes, opm re-resolves on the next build.
 
-Odin names an import after its directory, so clone the checkout into a directory named after its package; `opm link` warns you otherwise.
+Odin releases before dev-2026-12 name an import after its directory, so for them clone the checkout into a directory named after its package.
 
 ## Editors and external build systems
 
 ```console
-$ opm env --ols          # add pkg/libs/… to ols.json for the OLS language server
+$ opm env --ols          # add pkg/lib/… to ols.json for the OLS language server
 $ opm env --flags        # -collection:pkg=… lines, e.g. odin build . $(opm env --flags)
 $ opm env --json         # machine-readable mappings
 ```
@@ -326,13 +373,14 @@ Releasing opm: push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds
 `opm-{macos,linux}-{amd64,arm64}` and `opm-windows-amd64.exe` with the version stamped in,
 then publishes them with a `checksums.txt` as a GitHub release.
 
-`tests/e2e.sh` serves fixture repositories under real-looking `https://git.test/...` URLs using `url.insteadOf`. It covers MVS, monorepos, offline builds, shared caches, lockfile reproducibility on a fresh cache, branch pinning, updates, conflicts, cycles, path-traversal attempts, links, tamper detection, vendoring, workspaces, gc and concurrent installs.
+`tests/e2e.sh` serves fixture repositories under real-looking `https://git.test/...` URLs using `url.insteadOf`. It covers MVS, monorepos, offline builds, shared caches, lockfile reproducibility on a fresh cache, branch pinning, updates, conflicts, cycles, path-traversal attempts, links, tamper detection, `[exports]` and `lib:` collisions, vendoring, workspaces, gc and concurrent installs.
 
 ## Limitations (for now)
 
 - Git submodules inside dependencies are skipped, with a warning.
 - One major version of a module per build (Go would use `/v2` import paths for a second one).
 - Nested module paths (depending on both `a/b` and `a/b/c`) are rejected.
+- A relative import that climbs out of `lib/` (`../../x` from a nested export) cannot be resolved through `lib:`. Use `pkg:` for it.
 - The `opm` CLI shells out to `git`; there is no built-in git implementation yet.
 - Toolchains come from GitHub releases only. Building a compiler fork from source, and letting libraries declare which compiler versions they support, are not implemented yet.
 - There is no official macOS/Intel Odin build, so `[toolchain]` with official releases does not work there (use `ODIN=...`).

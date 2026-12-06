@@ -28,8 +28,10 @@ Req :: struct {
 }
 
 Child :: struct {
-	alias:  string,
-	module: string,
+	alias:    string,
+	module:   string,
+	packages: []Pkg_Pick,
+	line:     int,
 }
 
 Node :: struct {
@@ -125,7 +127,8 @@ resolve :: proc(p: ^Project, opts: Resolve_Options) -> (graph: Lock, ok: bool) {
 	reachable := reachability(&r)
 	if !verify_selection(&r, reachable) do return {}, false
 	if !check_cycles(&r, reachable) do return {}, false
-	return build_graph(&r, reachable), true
+	g := build_graph(&r, reachable)
+	return g, r.ok
 }
 
 @(private = "file")
@@ -233,7 +236,7 @@ add_children :: proc(r: ^Resolver, n: ^Node) {
 			r.ok = false
 			return
 		}
-		append(&n.children, Child{d.alias, eff.module})
+		append(&n.children, Child{d.alias, eff.module, d.packages[:], d.line})
 		from_key := n.source == .Root || n.source == .Member ? "" : n.key
 		append(&r.queue, Req{dep = eff, from = n.module, from_key = from_key, from_label = n.label, overridden = ov, linked = ln})
 	}
@@ -668,19 +671,52 @@ check_cycles :: proc(r: ^Resolver, reachable: map[string]bool) -> bool {
 build_graph :: proc(r: ^Resolver, reachable: map[string]bool) -> Lock {
 	g: Lock
 	g.version = LOCK_VERSION
-	aliases := make(map[string][dynamic]string, context.temp_allocator)
+	aliases := make(map[string][dynamic]Lib_Name, context.temp_allocator)
+	add_name :: proc(aliases: ^map[string][dynamic]Lib_Name, module: string, e: Lib_Name) {
+		list := aliases[module]
+		for a in list do if a == e do return
+		append(&list, e)
+		aliases[module] = list
+	}
 	for module in r.order {
 		if !(module in reachable) do continue
 		n := r.mods[module].selected
-		// Import aliases (libs:<alias>) are an application convenience: only
-		// local packages (root, members, path/linked packages) define them.
+		// lib:<name> entries are an application convenience: only local
+		// packages (root, members, path/linked packages) define them, so a
+		// library's dependency names can never clash with the application's.
 		if n.source == .Git do continue
 		for ch in n.children {
-			list := aliases[ch.module]
-			found := false
-			for a in list do if a == ch.alias do found = true
-			if !found do append(&list, ch.alias)
-			aliases[ch.module] = list
+			dep := r.mods[ch.module].selected
+			exports := dep.manifest.exports[:]
+			loc := fmt.tprintf("%s:%d", n.manifest.file, ch.line)
+			if len(exports) == 0 {
+				// A plain dependency is one package, named by its key.
+				if len(ch.packages) > 0 {
+					errorf("%s: %s has no [exports], so `packages` cannot select from it", loc, ch.module)
+					hintf("remove `packages`; the dependency is imported as lib:%s", ch.alias)
+					r.ok = false
+					continue
+				}
+				add_name(&aliases, ch.module, Lib_Name{name = ch.alias})
+				continue
+			}
+			if len(ch.packages) == 0 {
+				for e in exports do add_name(&aliases, ch.module, Lib_Name{e.name, e.path})
+				continue
+			}
+			for pick in ch.packages {
+				found := false
+				for e in exports do if e.name == pick.export {
+					add_name(&aliases, ch.module, Lib_Name{pick.name, e.path})
+					found = true
+				}
+				if !found {
+					names: [dynamic]string
+					for e in exports do append(&names, e.name)
+					errorf("%s: %s does not export a package named %q (it exports: %s)", loc, ch.module, pick.export, strings.join(names[:], ", ", context.temp_allocator))
+					r.ok = false
+				}
+			}
 		}
 	}
 	for module in r.order {

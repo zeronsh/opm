@@ -33,10 +33,18 @@ Lock_Package :: struct {
 	ref:         string,
 	commit:      string,
 	hash:        string,
-	aliases:     [dynamic]string,
+	aliases:     [dynamic]Lib_Name, // names in the lib: collection
 	deps:        [dynamic]string,
 	collections: [dynamic]Collection,
 	linked:      bool, // overridden by `opm link` (never written to odin.lock)
+}
+
+// Lib_Name is a lib:<name> entry pointing at `path` inside a package ("" =
+// the package root). Root entries are written to odin.lock as `aliases`,
+// entries for exported subpackages as `exports`.
+Lib_Name :: struct {
+	name: string,
+	path: string,
 }
 
 Lock :: struct {
@@ -59,7 +67,7 @@ lock_find_alias :: proc(l: ^Lock, name: string) -> ^Lock_Package {
 		if p.module == name do return &p
 	}
 	for &p in l.packages {
-		for a in p.aliases do if a == name do return &p
+		for a in p.aliases do if a.name == name do return &p
 	}
 	for &p in l.packages {
 		if p.source != .Git && p.name == name do return &p
@@ -146,7 +154,21 @@ parse_lock :: proc(text: string, root_dir: string, label: string) -> (l: Lock, o
 			}
 		}
 		if a, has_a := toml_get_array(pt, "aliases"); has_a {
-			for x in a.items do if s, is_s := x.(string); is_s && is_identifier(s) do append(&p.aliases, s)
+			for x in a.items do if s, is_s := x.(string); is_s && is_identifier(s) do append(&p.aliases, Lib_Name{name = s})
+		}
+		if a, has_a := toml_get_array(pt, "exports"); has_a {
+			for x in a.items {
+				et, is_t := x.(^Toml_Table)
+				if !is_t do continue
+				e: Lib_Name
+				e.name, _ = toml_get_string(et, "name")
+				e.path, _ = toml_get_string(et, "path")
+				if !is_identifier(e.name) || (e.path != "" && !is_safe_relpath(e.path)) {
+					errorf("%s: package %s has an invalid export entry", label, p.module)
+					return l, false
+				}
+				append(&p.aliases, e)
+			}
 		}
 		if a, has_a := toml_get_array(pt, "dependencies"); has_a {
 			for x in a.items do if s, is_s := x.(string); is_s do append(&p.deps, s)
@@ -175,7 +197,7 @@ sort_lock :: proc(l: ^Lock) {
 	})
 	for &p in l.packages {
 		slice.sort(p.deps[:])
-		slice.sort(p.aliases[:])
+		slice.sort_by(p.aliases[:], proc(a, b: Lib_Name) -> bool {return a.name < b.name})
 		slice.sort_by(p.collections[:], proc(a, b: Collection) -> bool {return a.name < b.name})
 	}
 }
@@ -224,7 +246,22 @@ write_lock_string :: proc(l: ^Lock, root_dir: string) -> string {
 			fmt.sbprintf(&b, "commit = %s\n", q(p.commit))
 			fmt.sbprintf(&b, "hash = %s\n", q(p.hash))
 		}
-		list(&b, "aliases", p.aliases[:])
+		roots: [dynamic]string
+		for a in p.aliases do if a.path == "" do append(&roots, a.name)
+		list(&b, "aliases", roots[:])
+		has_exports := false
+		for a in p.aliases do if a.path != "" do has_exports = true
+		if has_exports {
+			strings.write_string(&b, "exports = [")
+			first := true
+			for a in p.aliases {
+				if a.path == "" do continue
+				if !first do strings.write_string(&b, ", ")
+				first = false
+				fmt.sbprintf(&b, "{{ name = %s, path = %s }}", q(a.name), q(a.path))
+			}
+			strings.write_string(&b, "]\n")
+		}
 		list(&b, "dependencies", p.deps[:])
 		if len(p.collections) > 0 {
 			strings.write_string(&b, "collections = [")

@@ -20,8 +20,22 @@ Ref_Kind :: enum u8 {
 	Tag, // non-semver tag, treated as an exact pin
 }
 
+// Pkg_Pick selects one exported package of a dependency and names it in the
+// lib: collection (`packages = ["http"]` or `packages = { web = "http" }`).
+Pkg_Pick :: struct {
+	name:   string, // lib:<name>
+	export: string, // name in the dependency's [exports]
+}
+
+// Export is one entry of a package's [exports]: a package inside the
+// repository published under lib:<name>.
+Export :: struct {
+	name: string,
+	path: string, // relative to the package root, forward slashes ("" = the root)
+}
+
 Dependency :: struct {
-	alias:    string, // key in [dependencies], becomes libs:<alias>
+	alias:    string, // key in [dependencies]; becomes lib:<alias> unless the dependency has [exports]
 	module:   string, // canonical module path, e.g. github.com/zeronsh/zgx
 	kind:     Dep_Kind,
 	git:      string, // fetch URL (may contain credentials: never print raw)
@@ -30,6 +44,7 @@ Dependency :: struct {
 	ref_kind: Ref_Kind,
 	ref:      string,
 	version:  Semver,
+	packages: [dynamic]Pkg_Pick, // selection from the dependency's [exports] (empty = all)
 	line:     int,
 }
 
@@ -52,10 +67,11 @@ Manifest :: struct {
 	members:     [dynamic]string,
 	workspace:   bool,
 	toolchain:   Toolchain_Spec, // honoured for the root project only
+	exports:     [dynamic]Export,
 	text:        string,
 }
 
-RESERVED_COLLECTIONS :: [?]string{"core", "base", "vendor", "pkg", "libs"}
+RESERVED_COLLECTIONS :: [?]string{"core", "base", "vendor", "shared", "pkg", "lib", "libs"}
 
 // parse_manifest parses odin.toml. `dir` is the package directory for local
 // packages, or "" for manifests read from a git snapshot (remote packages may
@@ -135,6 +151,34 @@ parse_manifest :: proc(text: string, label: string, dir: string) -> (m: Manifest
 		}
 	}
 
+	if ev, has := toml_get(root, "exports"); has {
+		ex, is_t := ev.(^Toml_Table)
+		if !is_t {
+			errorf("%s:%d: [exports] must be a table: name = \"./path\"", label, toml_line_of(root, "exports"))
+			return m, false
+		}
+		for name in ex.keys {
+			line := toml_line_of(ex, name)
+			p, is_s := ex.values[name].(string)
+			if !is_s {
+				errorf("%s:%d: export %q must be a path string, e.g. %s = \"./%s\"", label, line, name, name, name)
+				return m, false
+			}
+			if !is_identifier(name) || is_windows_reserved(name) {
+				errorf("%s:%d: export name %q must be a valid Odin identifier (it becomes lib:%s)", label, line, name, name)
+				return m, false
+			}
+			rel := strings.trim_suffix(to_slash(p), "/")
+			for strings.has_prefix(rel, "./") do rel = rel[2:]
+			if rel == "." do rel = ""
+			if rel != "" && !is_safe_relpath(rel) {
+				errorf("%s:%d: export %q path %q must be a relative path inside the package", label, line, name, p)
+				return m, false
+			}
+			append(&m.exports, Export{name, rel})
+		}
+	}
+
 	if b, has := toml_get_table(root, "build"); has {
 		if s, has_s := toml_get_string(b, "src"); has_s {
 			if !is_safe_relpath(to_slash(s)) && s != "." {
@@ -186,7 +230,7 @@ parse_manifest :: proc(text: string, label: string, dir: string) -> (m: Manifest
 }
 
 @(private = "file")
-DEP_KEYS :: [?]string{"git", "version", "branch", "rev", "tag", "path", "subdir", "module"}
+DEP_KEYS :: [?]string{"git", "version", "branch", "rev", "tag", "path", "subdir", "module", "packages"}
 
 parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int, dir: string, is_override := false) -> (d: Dependency, ok: bool) {
 	d.alias = alias
@@ -195,7 +239,7 @@ parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int,
 	loc := fmt.tprintf("%s:%d", label, line)
 
 	if !is_override && (!is_identifier(alias) || is_windows_reserved(alias)) {
-		errorf("%s: dependency name %q must be a valid Odin identifier (it becomes libs:%s)", loc, alias, alias)
+		errorf("%s: dependency name %q must be a valid Odin identifier (it becomes lib:%s)", loc, alias, alias)
 		hintf("rename it, e.g. %s = {{ ... }}", sanitize_identifier(alias))
 		return d, false
 	}
@@ -227,6 +271,10 @@ parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int,
 			if !known {
 				errorf("%s: unknown key %q in dependency %q", loc, k, alias)
 				return d, false
+			}
+			if k == "packages" {
+				if !parse_packages(&d, val.values[k], loc, alias) do return d, false
+				continue
 			}
 			if _, is_s := val.values[k].(string); !is_s {
 				errorf("%s: %q in dependency %q must be a string", loc, k, alias)
@@ -348,6 +396,47 @@ parse_dependency :: proc(alias: string, v: Toml_Value, label: string, line: int,
 		d.module = alias
 	}
 	return d, true
+}
+
+// parse_packages reads `packages = ["http", "nbio"]` (select exports) or
+// `packages = { web = "http" }` (select and rename).
+@(private = "file")
+parse_packages :: proc(d: ^Dependency, v: Toml_Value, loc, alias: string) -> bool {
+	bad :: proc(loc, alias: string) -> bool {
+		errorf("%s: packages in dependency %q must be a list of export names, e.g. [\"http\"], or a table renaming them, e.g. {{ web = \"http\" }}", loc, alias)
+		return false
+	}
+	add :: proc(d: ^Dependency, name, export, loc: string) -> bool {
+		if !is_identifier(name) || is_windows_reserved(name) || !is_identifier(export) {
+			errorf("%s: %q is not a valid package name (it becomes lib:%s)", loc, name, name)
+			return false
+		}
+		for p in d.packages do if p.name == name {
+			errorf("%s: lib:%s is selected twice", loc, name)
+			return false
+		}
+		append(&d.packages, Pkg_Pick{name, export})
+		return true
+	}
+	#partial switch x in v {
+	case ^Toml_Array:
+		if len(x.items) == 0 do return bad(loc, alias)
+		for item in x.items {
+			s, is_s := item.(string)
+			if !is_s do return bad(loc, alias)
+			if !add(d, s, s, loc) do return false
+		}
+	case ^Toml_Table:
+		if len(x.keys) == 0 do return bad(loc, alias)
+		for k in x.keys {
+			s, is_s := x.values[k].(string)
+			if !is_s do return bad(loc, alias)
+			if !add(d, k, s, loc) do return false
+		}
+	case:
+		return bad(loc, alias)
+	}
+	return true
 }
 
 is_hex :: proc(s: string) -> bool {

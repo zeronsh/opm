@@ -276,7 +276,20 @@ cmd_add :: proc(args: []string) -> int {
 	ver := pkg != nil ? ref_display(pkg^) : ref_desc(d)
 	status("Added", "%s %s", d.module, ver)
 	if !g_quiet {
-		fmt.eprintf("\n    import %s \"libs:%s\"\n    import %s \"pkg:%s\"\n\n", name, name, name, d.module)
+		fmt.eprintln()
+		has_exports := false
+		if pkg != nil {
+			for a in pkg.aliases {
+				if a.path == "" {
+					fmt.eprintf("    import \"lib:%s\"\n", a.name)
+				} else {
+					has_exports = true
+					fmt.eprintf("    import \"lib:%s\"%*s// %s/\n", a.name, max(1, 16 - len(a.name)), "", a.path)
+				}
+			}
+		}
+		if !has_exports do fmt.eprintf("    import \"pkg:%s\"   (canonical path, for libraries)\n", d.module)
+		fmt.eprintln()
 	}
 	return 0
 }
@@ -444,7 +457,11 @@ cmd_why :: proc(args: []string) -> int {
 		if pkg.source == .Root || pkg.source == .Member do dfs(&g, pkg.module, target.module, &stack, &paths)
 	}
 	fmt.printf("%s\n", pkg_label(target))
-	if len(target.aliases) > 0 do fmt.printf("  imported as: libs:%s, pkg:%s\n", strings.join(target.aliases[:], ", libs:"), target.module)
+	if len(target.aliases) > 0 {
+		names: [dynamic]string
+		for a in target.aliases do append(&names, fmt.tprintf("lib:%s", a.name))
+		fmt.printf("  imported as: %s (pkg:%s)\n", strings.join(names[:], ", ", context.temp_allocator), target.module)
+	}
 	for path in paths {
 		parts: [dynamic]string
 		for m in path {
@@ -499,7 +516,7 @@ cmd_link :: proc(args: []string) -> int {
 		}
 	}
 	if pkg_name := snapshot_package_name(dir, module); pkg_name != os.base(dir) {
-		warnf("directory %q declares package %q: Odin names imports after the directory, so `import \"libs:...\"` will be named %q while linked", os.base(dir), pkg_name, os.base(dir))
+		warnf("directory %q declares package %q: Odin names imports after the directory, so `import \"lib:...\"` will be named %q while linked", os.base(dir), pkg_name, os.base(dir))
 		hintf("clone it into a directory named %q, or import it with an explicit name", pkg_name)
 	}
 	p.links[module] = dir

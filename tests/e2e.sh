@@ -96,7 +96,7 @@ run "opm init" "$OPM" init
 file_contains "init writes odin.toml" odin.toml 'name = "app"'
 file_contains "init ignores .opm" .gitignore '.opm/'
 run "opm add version" "$OPM" add git.test/acme/zgx@v0.3.0
-contains "add prints import hint" 'import zgx "libs:zgx"'
+contains "add prints import hint" 'import "lib:zgx"'
 run "opm add branch (no tags -> default branch)" "$OPM" add git.test/acme/zeron-state-protocol --name zsp
 run "opm add monorepo subdir" "$OPM" add git.test/acme/mono/libs/geom@v1.0.0
 run "opm add plain repo (latest tag)" "$OPM" add git.test/acme/plain
@@ -349,7 +349,7 @@ section "alias conflicts"
 cd "$WORK/ws"
 printf '[package]\nname = "dup"\n\n[dependencies]\nzgx = { git = "https://git.test/acme/plain", version = "v0.1.0" }\n' > libs/extra/odin.toml
 fails "same alias for two modules is an error" "$OPM" sync
-contains "explains alias conflict" 'import alias "zgx" refers to two different modules'
+contains "explains alias conflict" 'lib:zgx refers to two different packages'
 printf '[package]\nname = "extra"\n' > libs/extra/odin.toml
 
 section "review regressions"
@@ -407,6 +407,118 @@ OUT="$(OPM_CACHE="$WORK/cache4" "$OPM" verify 2>&1)"; rc=$?
 [ $rc -eq 0 ] && ok "concurrent syncs into an empty cache are safe" || bad "concurrent syncs corrupted cache" "$OUT $(cat "$WORK/conc.log")"
 OUT="$(ls "$WORK/cache4/tmp")"; [ -z "$OUT" ] && ok "no leftover staging dirs" || bad "leftover tmp" "$OUT"
 cd "$WORK/app" && "$OPM" -q sync
+
+section "monorepo exports"
+repo odinlibs
+mkdir -p async http websocket nbio internal/util net/webby
+printf 'package nbio\nConn :: struct { fd: int }\ndial :: proc() -> Conn { return {7} }\n' > nbio/nbio.odin
+printf 'package util\ntwice :: proc(x: int) -> int { return x * 2 }\n' > internal/util/util.odin
+printf 'package http\nimport "../nbio"\nimport "../internal/util"\nget :: proc(c: nbio.Conn) -> int { return util.twice(c.fd) }\n' > http/http.odin
+printf 'package websocket\nimport "../http"\nimport "../nbio"\nupgrade :: proc(c: nbio.Conn) -> int { return http.get(c) + 1 }\n' > websocket/websocket.odin
+printf 'package async\nrun :: proc() -> string { return "async" }\n' > async/async.odin
+printf 'package webby\nhi :: proc() -> string { return "webby" }\n' > net/webby/webby.odin
+cat > odin.toml <<'TOML'
+[package]
+name = "odinlibs"
+
+[exports]
+async = "./async"
+http = "./http"
+websocket = "./websocket"
+nbio = "./nbio"
+TOML
+commit c1 v1.0.0
+repo otherhttp
+printf 'package http\nother :: 1\n' > http.odin
+printf '[package]\nname = "otherhttp"\n\n[exports]\nhttp = "."\n' > odin.toml
+commit c1 v1.0.0
+
+mkdir -p "$WORK/mono" && cd "$WORK/mono" && "$OPM" -q init >/dev/null 2>&1
+N_OBJ=$(ls "$OPM_CACHE/objects" | wc -l)
+run "add a repository with [exports]" "$OPM" add git.test/acme/odinlibs
+contains "add lists every exported package" 'import "lib:websocket"'
+"$OPM" -q add git.test/acme/zgx@v0.3.0 >/dev/null 2>&1
+cat > src/main.odin <<'ODIN'
+package main
+import "core:fmt"
+import "lib:async"
+import "lib:http"
+import "lib:websocket"
+import "lib:nbio"
+import "lib:zgx"
+import canon "pkg:git.test/acme/odinlibs/http"
+import old "libs:nbio"
+main :: proc() {
+	c: nbio.Conn = old.dial()          // lib: and libs: are one package
+	fmt.println(async.run(), http.get(c), websocket.upgrade(c), canon.get(c), zgx.label())
+}
+ODIN
+run "build with lib: imports from one repository" "$OPM" run
+contains "relative imports inside the repository work (and types unify)" "async 14 15 14 zgx 0.3.0"
+[ $(( $(ls "$OPM_CACHE/objects" | wc -l) - N_OBJ )) -le 3 ] && ok "one snapshot for the whole repository" || bad "repository split into several snapshots" "$(ls "$OPM_CACHE/objects")"
+file_contains "lock records the exports" odin.lock '{ name = "websocket", path = "websocket" }'
+[ -L .opm/lib/http ] && [ ! -e .opm/lib/odinlibs ] && ok "lib/ has the exports, not the repository name" || bad "lib layout" "$(ls -la .opm/lib)"
+case "$(readlink .opm/lib/internal)" in */odinlibs/internal) ok "a relative import's target is linked next to its importer" ;; *) bad "internal not linked" "$(ls -la .opm/lib)" ;; esac
+[ ! -e .opm/lib/net ] && ok "directories nobody imports stay out of lib/" || bad "net linked"
+run "tree" "$OPM" why http
+contains "why shows lib names" "lib:http"
+
+sed -i.bak 's|^odinlibs = .*|odinlibs = { git = "https://git.test/acme/odinlibs", version = "v1.0.0", packages = ["http", "nbio"] }|' odin.toml
+printf 'package main\nimport "core:fmt"\nimport "lib:http"\nimport "lib:nbio"\nmain :: proc() { fmt.println(http.get(nbio.dial())) }\n' > src/main.odin
+run "packages selects a subset" "$OPM" run
+[ ! -e .opm/lib/async ] && [ -e .opm/lib/http ] && ok "only selected packages are linked" || bad "selection" "$(ls .opm/lib)"
+sed -i.bak 's|packages = \["http", "nbio"\]|packages = ["websocket"]|' odin.toml
+printf 'package main\nimport "core:fmt"\nimport "lib:websocket"\nmain :: proc() { fmt.println(websocket.upgrade({3})) }\n' > src/main.odin
+run "a selected package's relative imports still resolve" "$OPM" run
+contains "websocket -> ../http -> ../internal/util" "7"
+sed -i.bak 's|packages = \["websocket"\]|packages = { web = "http", nbio = "nbio" }|' odin.toml
+printf 'package main\nimport "core:fmt"\nimport web "lib:web"\nimport "lib:nbio"\nmain :: proc() { fmt.println(web.get(nbio.dial())) }\n' > src/main.odin
+run "packages renames" "$OPM" run
+contains "renamed package works" "14"
+sed -i.bak 's|packages = { web = "http", nbio = "nbio" }|packages = ["nope"]|' odin.toml
+fails "unknown export is an error" "$OPM" sync
+contains "lists what is exported" 'does not export a package named "nope" (it exports: async, http, websocket, nbio)'
+sed -i.bak 's|, packages = \["nope"\]||' odin.toml
+printf 'otherhttp = { git = "https://git.test/acme/otherhttp", version = "v1.0.0" }\n' >> odin.toml
+fails "two repositories exporting the same name" "$OPM" sync
+contains "collision names both packages" "lib:http refers to two different packages"
+contains "collision suggests a rename" "packages = { other_http"
+sed -i.bak 's|^otherhttp = .*|otherhttp = { git = "https://git.test/acme/otherhttp", version = "v1.0.0", packages = { http2 = "http" } }|' odin.toml
+run "rename resolves the collision" "$OPM" sync
+[ -e .opm/lib/http2 ] && ok "renamed export linked" || bad "http2 missing"
+printf 'internal = { git = "https://git.test/acme/rivet", version = "v0.1.0" }\n' >> odin.toml
+fails "a relative import cannot be redirected to another package" "$OPM" sync
+contains "explains the clash" "which Odin resolves to lib:internal, but lib:internal is git.test/acme/rivet"
+sed -i.bak '/^internal = /d' odin.toml
+sed -i.bak 's|^zgx = .*|zgx = { git = "https://git.test/acme/zgx", version = "v0.3.0", packages = ["x"] }|' odin.toml
+fails "packages on a dependency without [exports]" "$OPM" sync
+contains "explains" "has no [exports]"
+sed -i.bak 's|, packages = \["x"\]||' odin.toml && "$OPM" -q sync >/dev/null 2>&1
+
+cd "$REMOTE/acme/odinlibs" && mkdir -p net/climb && printf 'package climb\nimport "../../internal/util"\nf :: proc() -> int { return util.twice(1) }\n' > net/climb/climb.odin
+printf 'gone = "./missing"\nwebby = "./net/webby"\nclimb = "./net/climb"\n' >> odin.toml && commit c2 v1.1.0
+cd "$WORK/mono" && sed -i.bak 's|"https://git.test/acme/odinlibs", version = "v1.0.0"|"https://git.test/acme/odinlibs", version = "v1.1.0"|' odin.toml
+fails "export of a missing directory" "$OPM" sync
+contains "names the missing directory" "exports lib:gone from missing/"
+cd "$REMOTE/acme/odinlibs" && sed -i.bak '/^gone/d' odin.toml && rm -f odin.toml.bak && commit c3 v1.1.1
+cd "$WORK/mono" && sed -i.bak 's|version = "v1.1.0"|version = "v1.1.1"|' odin.toml
+run "nested export" "$OPM" sync
+contains "warns about an import that leaves lib/" 'lib:climb imports "../../internal/util", which leaves the lib: collection'
+contains "suggests the canonical path" 'pkg:git.test/acme/odinlibs/...'
+printf 'package main\nimport "core:fmt"\nimport "lib:webby"\nmain :: proc() { fmt.println(webby.hi()) }\n' > src/main.odin
+run "nested export builds" "$OPM" run
+contains "nested export works" "webby"
+
+run "vendor a repository with exports" "$OPM" vendor
+printf 'package main\nimport "core:fmt"\nimport "lib:websocket"\nimport "lib:nbio"\nmain :: proc() { fmt.println(websocket.upgrade(nbio.dial())) }\n' > src/main.odin
+run "build from vendored exports" "$OPM" run
+contains "vendored relative imports work" "15"
+case "$(readlink .opm/lib/websocket)" in *opm_vendor*) ok "lib links into opm_vendor" ;; *) bad "lib not vendored" "$(readlink .opm/lib/websocket)" ;; esac
+"$OPM" -q vendor --remove >/dev/null 2>&1
+git clone -q "$REMOTE/acme/odinlibs" "$WORK/odinlibs-dev"
+run "link a local checkout" "$OPM" link odinlibs "$WORK/odinlibs-dev"
+case "$(readlink .opm/lib/websocket)" in "$WORK/odinlibs-dev/websocket") ok "lib follows the link" ;; *) bad "lib not linked" "$(readlink .opm/lib/websocket)" ;; esac
+"$OPM" -q unlink odinlibs >/dev/null 2>&1
 
 # ------------------------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

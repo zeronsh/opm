@@ -216,10 +216,13 @@ compute_inputs :: proc(p: ^Project) -> string {
 		for d in m.overrides do write_dep(b, p, "override", d)
 		for c in m.collections do fmt.sbprintf(b, "collection %s %s\n", c.name, c.path)
 		for mem in m.members do fmt.sbprintf(b, "member %s\n", mem)
+		for e in m.exports do fmt.sbprintf(b, "export %s %s\n", e.name, e.path)
 	}
 	write_dep :: proc(b: ^strings.Builder, p: ^Project, tag: string, d: Dependency) {
 		path := d.kind == .Path ? relative_to(p.root, d.path) : ""
-		fmt.sbprintf(b, "%s %s|%s|%d|%s|%s|%s|%d|%s\n", tag, d.alias, d.module, int(d.kind), strip_credentials(d.git), d.subdir, path, int(d.ref_kind), d.ref)
+		fmt.sbprintf(b, "%s %s|%s|%d|%s|%s|%s|%d|%s", tag, d.alias, d.module, int(d.kind), strip_credentials(d.git), d.subdir, path, int(d.ref_kind), d.ref)
+		for pk in d.packages do fmt.sbprintf(b, "|%s=%s", pk.name, pk.export)
+		strings.write_byte(b, '\n')
 	}
 	write_manifest(&b, p, &p.manifest, "root")
 	for &m in p.members do write_manifest(&b, p, &m, "member")

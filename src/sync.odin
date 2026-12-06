@@ -233,7 +233,10 @@ Collection_Entry :: struct {
 
 compute_collections :: proc(p: ^Project, g: ^Lock) -> (cols: [dynamic]Collection_Entry, ok: bool) {
 	append(&cols, Collection_Entry{"pkg", join(p.opm_dir, "pkg"), "opm"})
-	append(&cols, Collection_Entry{"libs", join(p.opm_dir, "libs"), "opm"})
+	append(&cols, Collection_Entry{"lib", join(p.opm_dir, "lib"), "opm"})
+	// `libs:` is the name used by opm < 0.3; it maps to the same directory,
+	// so both spellings resolve to the same package on every platform.
+	append(&cols, Collection_Entry{"libs", join(p.opm_dir, "lib"), "opm"})
 	vendor := load_vendor(p)
 	ok = true
 	for &pkg in g.packages {
@@ -257,21 +260,28 @@ compute_collections :: proc(p: ^Project, g: ^Lock) -> (cols: [dynamic]Collection
 	return
 }
 
-// generate_collections (re)creates .opm/pkg and .opm/libs as directories of
+lib_target_label :: proc(module, path: string) -> string {
+	return path == "" ? module : fmt.tprintf("%s (%s)", module, path)
+}
+
+// generate_collections (re)creates .opm/pkg and .opm/lib as directories of
 // links into the cache, then writes the warm-build state.
 generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 	vendor := load_vendor(p)
 
-	// Validate aliases and canonical paths.
-	alias_owner := make(map[string]string, context.temp_allocator)
+	// Every lib:<name> must refer to exactly one package.
+	Owner :: struct {
+		module, path: string,
+	}
+	owners := make(map[string]Owner, context.temp_allocator)
 	for pkg in g.packages {
 		for a in pkg.aliases {
-			if owner, has := alias_owner[a]; has && owner != pkg.module {
-				errorf("import alias %q refers to two different modules:\n    libs:%s -> %s\n    libs:%s -> %s", a, a, owner, a, pkg.module)
-				hintf("rename one of the dependencies in odin.toml (the key is the alias)")
+			if o, has := owners[a.name]; has && (o.module != pkg.module || o.path != a.path) {
+				errorf("lib:%s refers to two different packages:\n    %s\n    %s", a.name, lib_target_label(o.module, o.path), lib_target_label(pkg.module, a.path))
+				hintf("pick another name for one of them in odin.toml, e.g.\n      dep = {{ git = \"...\", version = \"...\", packages = {{ other_%s = \"%s\" }} }}\n    or rename the dependency key of a plain dependency", a.name, a.name)
 				return false
 			}
-			alias_owner[a] = pkg.module
+			owners[a.name] = Owner{pkg.module, a.path}
 		}
 	}
 	mods: [dynamic]string
@@ -291,11 +301,13 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 	stage := join(p.opm_dir, fmt.tprintf("stage-%s", random_suffix()))
 	defer safe_remove_all(stage)
 	stage_pkg := join(stage, "pkg")
-	stage_libs := join(stage, "libs")
+	stage_libs := join(stage, "lib")
 	os.make_directory_all(stage_pkg)
 	os.make_directory_all(stage_libs)
 
 	targets: [dynamic]string
+	lib_links := make(map[string]Lib_Link, context.temp_allocator)
+	exported: [dynamic]string
 	for &pkg in g.packages {
 		if pkg.source == .Root do continue
 		target := package_dir(p, &pkg, &vendor)
@@ -312,15 +324,30 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 			return false
 		}
 		for a in pkg.aliases {
-			if !make_dir_link(target, join(stage_libs, a)) {
-				errorf("cannot create link for alias %s", a)
+			dir := a.path == "" ? target : join(target, from_slash(a.path))
+			if !dir_exists(dir) {
+				errorf("%s exports lib:%s from %s/, but that directory does not exist in it", pkg.module, a.name, a.path)
 				return false
 			}
+			if a.path != "" && a.name != a.path[strings.last_index_byte(a.path, '/') + 1:] {
+				verbose("lib:%s is directory %s of %s; Odin releases before dev-2026-12 name the import after the directory, so `import %s \"lib:%s\"` is the portable spelling", a.name, a.path, pkg.module, a.name, a.name)
+			}
+			lib_links[a.name] = Lib_Link{dir = dir, module = pkg.module, root = target}
+			if a.path != "" do append(&exported, a.name)
+		}
+	}
+	// Siblings that exported packages reach with relative imports.
+	if !add_implicit_lib_links(&lib_links, exported[:]) do return false
+	for name, l in lib_links {
+		if !make_dir_link(l.dir, join(stage_libs, name)) {
+			errorf("cannot create link for lib:%s", name)
+			return false
 		}
 	}
 
 	// Swap the staged directories into place.
-	for name in ([]string{"pkg", "libs"}) {
+	safe_remove_all(join(p.opm_dir, "libs")) // layout of opm < 0.3
+	for name in ([]string{"pkg", "lib"}) {
 		dst := join(p.opm_dir, name)
 		old := join(p.opm_dir, fmt.tprintf("old-%s-%s", name, random_suffix()))
 		if file_exists(dst) || is_link(dst) do rename_dir(dst, old)

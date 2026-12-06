@@ -282,7 +282,7 @@ lock_roundtrip :: proc(t: ^testing.T) {
 		commit   = "0123456789abcdef0123456789abcdef01234567",
 		hash     = "sha256-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	append(&dep.aliases, "zgx")
+	append(&dep.aliases, opm.Lib_Name{name = "zgx"}, opm.Lib_Name{"web", "net/http"})
 	append(&dep.collections, opm.Collection{"zgx_assets", "assets"})
 	append(&l.packages, dep, root)
 	text := opm.write_lock_string(&l, ROOT)
@@ -298,7 +298,9 @@ lock_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, p.ref, "v0.3.0")
 		testing.expect_value(t, p.git, "https://github.com/z/zgx")
 		testing.expect_value(t, p.collections[0].path, "assets")
+		testing.expect_value(t, len(p.aliases), 2)
 	}
+	testing.expect(t, strings.contains(text, "aliases = [\"zgx\"]\nexports = [{ name = \"web\", path = \"net/http\" }]"), "exports written")
 	testing.expect_value(t, opm.write_lock_string(&l2, ROOT), text)
 }
 
@@ -401,4 +403,55 @@ toolchain_specs :: proc(t: ^testing.T) {
 	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/evil/Odin/releases/download/x/odin.tar.gz"), "other repo")
 	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/odin-lang/Odin/releases/download/../../../evil/x.tgz"), "traversal")
 	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "http://github.com/odin-lang/Odin/releases/download/x/odin.tar.gz"), "plain http")
+}
+
+@(test)
+manifest_exports :: proc(t: ^testing.T) {
+	m, ok := opm.parse_manifest("[exports]\nasync = \"./async\"\nroot = \".\"\nweb = \"net/http/\"\n", "remote", "")
+	testing.expect(t, ok, "remote manifest with exports")
+	testing.expect_value(t, len(m.exports), 3)
+	if len(m.exports) == 3 {
+		testing.expect_value(t, m.exports[0].path, "async")
+		testing.expect_value(t, m.exports[1].path, "")
+		testing.expect_value(t, m.exports[2].path, "net/http")
+	}
+	for bad in ([]string{"x = \"../up\"", "x = \"/abs\"", "\"not-ident\" = \"./a\"", "con = \"./a\"", "x = 1"}) {
+		_, bok := opm.parse_manifest(strings.concatenate({"[exports]\n", bad, "\n"}), "bad", "")
+		testing.expectf(t, !bok, "%q should be rejected", bad)
+	}
+	d, dok := opm.parse_manifest("[dependencies]\nlibs = { git = \"https://x.y/a/b\", packages = { web = \"http\" } }\nl2 = { git = \"https://x.y/a/c\", packages = [\"nbio\"] }\n", "m", "")
+	testing.expect(t, dok, "packages forms")
+	if dok {
+		testing.expect_value(t, d.deps[0].packages[0], opm.Pkg_Pick{"web", "http"})
+		testing.expect_value(t, d.deps[1].packages[0], opm.Pkg_Pick{"nbio", "nbio"})
+	}
+	for bad in ([]string{"packages = []", "packages = \"http\"", "packages = [1]", "packages = [\"a\", \"a\"]", "packages = { \"no-t\" = \"x\" }"}) {
+		_, bok := opm.parse_manifest(strings.concatenate({"[dependencies]\nd = { git = \"https://x.y/a/b\", ", bad, " }\n"}), "bad", "")
+		testing.expectf(t, !bok, "%q should be rejected", bad)
+	}
+}
+
+@(test)
+import_scanner :: proc(t: ^testing.T) {
+	src := `package http
+import "core:fmt"
+import n "../nbio"
+import   "./sub"
+foreign import lib "system:c"
+// import "commented"
+/* import "block" /* nested */ import "still" */
+s := "import \"string\""
+r := ` + "`" + `import "raw"` + "`" + `
+myimport := 1
+import ` + "`" + `../raw_path` + "`" + `
+`
+	out: [dynamic]string
+	opm.scan_imports(src, &out)
+	testing.expect_value(t, len(out), 4)
+	want := []string{"core:fmt", "../nbio", "./sub", "../raw_path"}
+	for w, i in want do if i < len(out) do testing.expect_value(t, out[i], w)
+	testing.expect_value(t, opm.lexical_join("http", "../nbio"), "nbio")
+	testing.expect_value(t, opm.lexical_join("net/webby", "../../x/y"), "x/y")
+	testing.expect_value(t, opm.lexical_join("http", "../../x"), "../x")
+	testing.expect_value(t, opm.lexical_join("http", "./sub/../z"), "http/z")
 }

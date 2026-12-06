@@ -36,9 +36,9 @@ Set-Content src\main.odin "package main`nimport `"core:fmt`"`nimport `"libs:zsp`
 $out = & $opm run 2>&1 | Out-String
 if ($out -notmatch "rivet 0.2.0 rivet 0.2.0") { Fail "run output: $out" }
 Write-Host "ok: build and run with junctions"
-$item = Get-Item ".opm\libs\zsp"
-if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "libs\zsp is not a junction" }
-Write-Host "ok: .opm\libs\zsp is a reparse point"
+$item = Get-Item ".opm\lib\zsp"
+if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "lib\zsp is not a junction" }
+Write-Host "ok: .opm\lib\zsp is a reparse point"
 
 & $opm verify; if ($LASTEXITCODE) { Fail "verify" }
 Rename-Item $remote "$remote.off"
@@ -57,4 +57,33 @@ Remove-Item -Recurse -Force .opm
 & $opm sync --locked; if ($LASTEXITCODE) { Fail "sync --locked on fresh cache" }
 if ((Get-Content odin.lock -Raw) -ne $lock1) { Fail "lock changed" }
 Write-Host "ok: reproducible on fresh cache"
+# --- [exports]: packages of one repository under lib: ---------------------------
+# Odin resolves relative imports lexically (from lib\http, "../internal" is
+# lib\internal), so opm links the siblings that exported packages reach.
+Repo "odinlibs"
+New-Item -ItemType Directory -Force nbio, http, websocket, internal\util, deep | Out-Null
+Set-Content nbio\nbio.odin "package nbio`nConn :: struct { fd: int }`ndial :: proc() -> Conn { return {7} }"
+Set-Content http\http.odin "package http`nimport `"../nbio`"`nget :: proc(c: nbio.Conn) -> int { return c.fd * 2 }"
+Set-Content websocket\websocket.odin "package websocket`nimport `"../http`"`nimport `"../nbio`"`nupgrade :: proc(c: nbio.Conn) -> int { return http.get(c) + 1 }"
+Set-Content internal\util\util.odin "package util`ntwice :: proc(x: int) -> int { return x * 2 }"
+Set-Content deep\deep.odin "package deep`nimport `"../internal/util`"`nf :: proc() -> int { return util.twice(3) }"
+Set-Content odin.toml "[package]`nname = `"odinlibs`"`n[exports]`nnbio = `"./nbio`"`nhttp = `"./http`"`nwebsocket = `"./websocket`"`ndeep = `"./deep`""
+Commit "c1" "v1.0.0"
+$mono = Join-Path $work "mono"
+New-Item -ItemType Directory -Force $mono | Out-Null
+Set-Location $mono
+& $opm init; if ($LASTEXITCODE) { Fail "init mono" }
+& $opm add git.test/acme/odinlibs; if ($LASTEXITCODE) { Fail "add odinlibs" }
+function Check($name, $src, $expect) {
+    Set-Content src\main.odin $src
+    $o = & $opm run 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $o -notmatch $expect) { Fail "$name`n$o" }
+    Write-Host "ok: $name"
+}
+Check "relative imports between exported siblings; lib: = libs:" "package main`nimport `"core:fmt`"`nimport `"lib:websocket`"`nimport `"lib:nbio`"`nimport old `"libs:nbio`"`nmain :: proc() { c: nbio.Conn = old.dial(); fmt.println(websocket.upgrade(c)) }" "15"
+Check "relative import of an unexported directory" "package main`nimport `"core:fmt`"`nimport `"lib:deep`"`nmain :: proc() { fmt.println(deep.f()) }" "6"
+Check "lib: and pkg: are one package" "package main`nimport `"core:fmt`"`nimport `"lib:nbio`"`nimport canon `"pkg:git.test/acme/odinlibs/nbio`"`nmain :: proc() { c: nbio.Conn = canon.dial(); fmt.println(c.fd) }" "7"
+$item = Get-Item ".opm\lib\internal"
+if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "lib\internal is not a junction" }
+
 Write-Host "windows smoke test passed"
