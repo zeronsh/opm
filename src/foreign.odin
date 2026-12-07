@@ -158,19 +158,27 @@ parse_foreign :: proc(root: ^Toml_Table, label: string) -> (specs: [dynamic]Fore
 foreign_tag :: proc(s: ^Foreign_Spec, pkg: ^Lock_Package) -> (string, bool) {
 	tmpl := s.tag != "" ? s.tag : "v{version}"
 	templated := strings.contains(tmpl, "{version}")
+	tag := tmpl
 	#partial switch pkg.ref_kind {
 	case .Version:
-		tag, _ := strings.replace_all(tmpl, "{version}", strings.trim_prefix(pkg.ref, "v"))
-		return tag, true
+		tag, _ = strings.replace_all(tmpl, "{version}", strings.trim_prefix(pkg.ref, "v"))
 	case .Tag:
-		return templated ? pkg.ref : tmpl, true
+		if templated do tag = pkg.ref
+	case:
+		if templated {
+			errorf("%s declares foreign library %q from its versioned releases, but is not depended on by version (%s)", pkg.module, s.name, ref_display(pkg^))
+			hintf("depend on a version of %s, or `opm link` a local checkout (which uses its dev folder)", pkg.module)
+			return "", false
+		}
 	}
-	if templated {
-		errorf("%s declares foreign library %q from its versioned releases, but is not depended on by version (%s)", pkg.module, s.name, ref_display(pkg^))
-		hintf("depend on a version of %s, or `opm link` a local checkout (which uses its dev folder)", pkg.module)
+	// The tag becomes part of a URL and of odin.lock, which only takes
+	// tags `is_valid_tag` accepts.
+	if !is_valid_tag(tag) {
+		errorf("foreign library %q of %s would come from release %q, which is not a valid release tag", s.name, pkg.module, tag)
+		hintf("release tags may use letters, digits, `.`, `_`, `-`, `+` and `/`, up to 128 characters; depend on a version of %s, or set a literal tag in its [foreign.%s]", pkg.module, s.name)
 		return "", false
 	}
-	return tmpl, true
+	return tag, true
 }
 
 // foreign_repo is the GitHub repository whose releases a git package's
@@ -227,7 +235,9 @@ foreign_pin :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (changed: bool
 			for k in plats {
 				url := fmt.aprintf("%s%s/%s", release_download_prefix(repo), tag, s.assets[k])
 				i := find_entry(pkg.foreign_libs[:], s.name, k)
-				if i < 0 || pkg.foreign_libs[i].url != url || pkg.foreign_libs[i].tag != tag {
+				// This platform's entry needs its checksum: one deleted from
+				// the lock is asked for again, not taken from a download.
+				if i < 0 || pkg.foreign_libs[i].url != url || pkg.foreign_libs[i].tag != tag || (k == plat && pkg.foreign_libs[i].sha256 == "") {
 					fresh = false
 					append(&want, Foreign_Entry{name = s.name, tag = tag, platform = k, url = url})
 				} else {
@@ -269,12 +279,22 @@ foreign_pin :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (changed: bool
 			return a.platform < b.platform
 		})
 		if !foreign_equal(pkg.foreign_libs[:], want[:]) {
+			if opts.locked {
+				errorf("%s pins foreign libraries of %s that its manifest no longer declares, and --locked was given", LOCK_FILE, pkg.module)
+				hintf("run `opm sync` and commit the updated %s", LOCK_FILE)
+				return changed, false
+			}
 			pkg.foreign_libs = want
 			changed = true
 		}
 		// This platform's archives, so a missing checksum is pinned now.
 		for &e in pkg.foreign_libs {
 			if e.platform != plat do continue
+			if e.sha256 == "" && opts.locked {
+				errorf("%s has no checksum for foreign library %q of %s (%s) and --locked was given", LOCK_FILE, e.name, pkg.module, plat)
+				hintf("run `opm sync` and commit the updated %s", LOCK_FILE)
+				return changed, false
+			}
 			_, sha := foreign_install(p.cache, pkg.module, &e, opts.offline) or_return
 			if e.sha256 == "" {
 				warnf("the release publishes no checksum for %s; pinned the downloaded archive (%s) in %s", e.url, sha, LOCK_FILE)
@@ -294,16 +314,21 @@ foreign_equal :: proc(a, b: []Foreign_Entry) -> bool {
 }
 
 // foreign_links lists .opm/foreign for the active graph: installed archives
-// of git packages, dev folders of local ones.
-foreign_links :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (links: [dynamic]Foreign_Link, ok: bool) {
+// of git packages, dev folders of local ones. `missing` are dev folders not
+// built yet: the warm-build state watches them, so building one brings the
+// next build back here.
+foreign_links :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (links: [dynamic]Foreign_Link, missing: [dynamic]string, ok: bool) {
 	plat := toolchain_platform()
-	add :: proc(links: ^[dynamic]Foreign_Link, l: Foreign_Link) -> bool {
-		for e in links do if e.name == l.name {
+	// Every declared name, built or not, so a duplicate is always reported.
+	seen: [dynamic]Foreign_Link
+	add :: proc(seen, links: ^[dynamic]Foreign_Link, l: Foreign_Link, exists := true) -> bool {
+		for e in seen do if e.name == l.name {
 			errorf("foreign library %q is declared twice:\n    %s -> %s\n    %s -> %s", l.name, e.from, e.target, l.from, l.target)
 			hintf("foreign library names are global to the build (foreign:%s); one package has to rename its library", l.name)
 			return false
 		}
-		append(links, l)
+		append(seen, l)
+		if exists do append(links, l)
 		return true
 	}
 	for &pkg in g.packages {
@@ -315,11 +340,12 @@ foreign_links :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (links: [dyn
 					continue
 				}
 				target := clean(join(pkg.path, from_slash(s.dev), s.name))
-				if !dir_exists(target) {
+				exists := dir_exists(target)
+				if !exists {
 					warnf("foreign library %q of %s is not built: %s does not exist", s.name, pkg.module, target)
-					continue
+					append(&missing, target)
 				}
-				add(&links, Foreign_Link{s.name, target, pkg.module}) or_return
+				add(&seen, &links, Foreign_Link{s.name, target, pkg.module}, exists) or_return
 			}
 			continue
 		}
@@ -333,14 +359,14 @@ foreign_links :: proc(p: ^Project, g: ^Lock, opts: Sync_Options) -> (links: [dyn
 				have: [dynamic]string
 				for e in entries do if e.name == name do append(&have, e.platform)
 				errorf("foreign library %q of %s has no release archive for %s (it has: %s)", name, pkg.module, plat, strings.join(have[:], ", ", context.temp_allocator))
-				return links, false
+				return links, missing, false
 			}
 			e := entries[i]
 			dir, _ := foreign_install(p.cache, pkg.module, &e, opts.offline) or_return
-			add(&links, Foreign_Link{name, join(dir, name), pkg.module}) or_return
+			add(&seen, &links, Foreign_Link{name, join(dir, name), pkg.module}) or_return
 		}
 	}
-	return links, true
+	return links, missing, true
 }
 
 // --- installation -------------------------------------------------------------------

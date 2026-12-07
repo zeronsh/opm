@@ -970,7 +970,16 @@ cmd_gc :: proc(args: []string) -> int {
 	foreign_removed := 0
 	if libs, err := os.read_all_directory_by_path(foreign_cache_dir(c), context.allocator); err == nil {
 		for e in libs {
-			if e.type != .Directory || e.name in keep_foreign || time.diff(e.modification_time, time.now()) < grace do continue
+			if time.diff(e.modification_time, time.now()) < grace do continue
+			// Install locks (<sha256>.lock, or a URL's hash before the checksum
+			// was known): no sync runs while gc holds gc.lock.
+			if e.type != .Directory {
+				if !dry && strings.has_suffix(e.name, ".lock") && !(strings.trim_suffix(e.name, ".lock") in keep_foreign) {
+					os.remove(join(foreign_cache_dir(c), e.name))
+				}
+				continue
+			}
+			if e.name in keep_foreign do continue
 			foreign_removed += 1
 			if dry {
 				fmt.printf("would remove %s (foreign library)\n", join(foreign_cache_dir(c), e.name))

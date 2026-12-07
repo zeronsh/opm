@@ -125,6 +125,9 @@ trap 'kill $SERVER 2>/dev/null' EXIT
 export OPM_GITHUB_API="http://127.0.0.1:$PORT/api"
 export OPM_GITHUB_URL="http://127.0.0.1:$PORT"
 requests() { grep -vc '^/$' "$GH/releases/requests.log" 2>/dev/null || echo 0; }
+# mark, then api_since <mark>: API requests made after the mark.
+mark() { wc -l < "$GH/releases/requests.log" | tr -d ' '; }
+api_since() { tail -n +$(($1+1)) "$GH/releases/requests.log" | grep -c '^/api/'; }
 
 # app <dir> <dependency spec>: a project printing zx.answer().
 app() {
@@ -168,10 +171,10 @@ if [ "$LINK" = 1 ]; then run "warm build without network" "$OPM" build; fi
 start_server
 [ "$(requests)" = "$before" ] && ok "no requests while warm" || bad "requests made while warm"
 chmod -R u+w "$OPM_CACHE/foreign"; rm -rf "$OPM_CACHE/foreign"
-before=$(requests)
+m=$(mark)
 run "sync reinstalls from the lock" "$OPM" sync
 contains "downloads again" "Downloading foreign library zx v0.1.0"
-[ "$(tail -n +$((before+1)) "$GH/releases/requests.log" | grep -c '/api/')" = 0 ] && ok "no API request (lock is enough)" || bad "API used for a locked install"
+[ "$(api_since "$m")" = 0 ] && ok "no API request (lock is enough)" || bad "API used for a locked install"
 chmod -R u+w "$OPM_CACHE/foreign"; rm -rf "$OPM_CACHE/foreign"
 fails "--offline without the archive fails" "$OPM" sync --offline
 contains "explains" "is not installed and --offline was given"
@@ -195,6 +198,36 @@ fails "--locked with an unpinned library fails" "$OPM" sync --locked
 contains "explains" "does not pin foreign library \"zx\" of github.com/acme/zx (v0.1.0) and --locked was given"
 run "sync pins it again" "$OPM" sync
 cmp -s odin.lock "$WORK/lock.bak" && ok "the same pins" || bad "pins differ" "$(diff "$WORK/lock.bak" odin.lock)"
+python3 - odin.lock "$PLAT" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r'(platform = "%s", url = "[^"]*"), sha256 = "[^"]*"' % sys.argv[2], r"\1", s)
+open(sys.argv[1], "w").write(s)
+PY
+file_lacks "this platform's checksum removed" odin.lock "platform = \"$PLAT\", url = \"$DL/v0.1.0/zx-foreign-$PLAT.tar.gz\", sha256"
+cp odin.lock "$WORK/nosha.lock"
+fails "--locked with a missing checksum fails" "$OPM" sync --locked
+contains "explains" "does not pin foreign library \"zx\""
+cmp -s odin.lock "$WORK/nosha.lock" && ok "odin.lock is byte-identical" || bad "--locked rewrote odin.lock" "$(diff "$WORK/nosha.lock" odin.lock)"
+m=$(mark)
+run "sync asks GitHub for the checksum again" "$OPM" sync
+if printf '%s' "$OUT" | grep -qF "publishes no checksum"; then bad "claims the release has no checksum" "$OUT"; else ok "no false warning"; fi
+[ "$(api_since "$m")" = 1 ] && ok "one API request" || bad "API requests" "$(tail -n +$((m+1)) "$GH/releases/requests.log")"
+cmp -s odin.lock "$WORK/lock.bak" && ok "the digest is pinned again" || bad "pins differ" "$(diff "$WORK/lock.bak" odin.lock)"
+python3 - odin.lock "$DL" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+extra = '  { name = "zx", tag = "v0.1.0", platform = "freebsd-amd64", url = "%s/v0.1.0/zx-foreign-freebsd-amd64.tar.gz" },\n' % sys.argv[2]
+s = s.replace("foreign = [\n", "foreign = [\n" + extra, 1)
+open(sys.argv[1], "w").write(s)
+PY
+file_contains "an extra platform added" odin.lock 'platform = "freebsd-amd64"'
+cp odin.lock "$WORK/extra.lock"
+fails "--locked with a platform the manifest dropped fails" "$OPM" sync --locked
+contains "explains" "pins foreign libraries of github.com/acme/zx that its manifest no longer declares, and --locked was given"
+cmp -s odin.lock "$WORK/extra.lock" && ok "odin.lock is byte-identical" || bad "--locked rewrote odin.lock" "$(diff "$WORK/extra.lock" odin.lock)"
+run "sync drops it" "$OPM" sync
+cmp -s odin.lock "$WORK/lock.bak" && ok "back to the declared platforms" || bad "pins differ" "$(diff "$WORK/lock.bak" odin.lock)"
 
 section "releases without digests"
 package acme/zx v0.1.1 "$(printf '[package]\nname = "zx"\n\n[foreign.zx]\n%s' "$(assets)")" "$PLAT" "$OTHER"
@@ -214,6 +247,12 @@ package acme/zx v0.3.0 "$(printf '[package]\nname = "zx"\n\n[foreign.zx]\n%s' "$
 app noasset '{ git = "https://github.com/acme/zx", version = "v0.3.0" }'
 fails "a declared asset missing from the release fails" "$OPM" sync
 contains "explains" "release v0.3.0 of github.com/acme/zx has no asset zx-foreign-$PLAT.tar.gz"
+LONG="t-$(printf 'x%.0s' $(seq 130))"
+(cd "$GH/git/acme/zx" && git tag -a -m long "$LONG" 'v0.1.0^{}')
+app longtag "{ git = \"https://github.com/acme/zx\", tag = \"$LONG\" }"
+fails "a tag that is no valid release tag fails" "$OPM" sync
+contains "explains" "would come from release \"$LONG\", which is not a valid release tag"
+if [ -f odin.lock ] && grep -qF "$LONG\", platform" odin.lock; then bad "the invalid tag reached odin.lock"; else ok "odin.lock has no entry for it"; fi
 app branch '{ git = "https://github.com/acme/zx", branch = "main" }'
 fails "a branch dependency with a versioned tag fails" "$OPM" sync
 contains "explains" "is not depended on by version"
@@ -235,6 +274,17 @@ archive "$GH/releases/acme/zx/v0.5.0/zx-foreign-$PLAT.tar.gz" other "$PLAT"
 app wrongname '{ git = "https://github.com/acme/zx", version = "v0.5.0" }'
 fails "an archive without the library's folder is refused" "$OPM" sync
 contains "explains" "zx-foreign-$PLAT.tar.gz has no zx/ folder at its root"
+
+section "one archive holding two libraries"
+two_stage="$(mktemp -d "$WORK/stage.XXXXXX")"
+mkdir -p "$two_stage/zx/$PLAT/static" "$two_stage/zy/$PLAT/static"
+cp "$WORK/lib/libzx.a" "$two_stage/zx/$PLAT/static/"; cp "$WORK/lib/libzx.a" "$two_stage/zy/$PLAT/static/"
+package acme/zx v0.6.0 "$(printf '[package]\nname = "zx"\n\n[foreign.zx]\nassets = { %s = "both-%s.tar.gz" }\n\n[foreign.zy]\nassets = { %s = "both-%s.tar.gz" }' "$PLAT" "$PLAT" "$PLAT" "$PLAT")"
+tar -czf "$GH/releases/acme/zx/v0.6.0/both-$PLAT.tar.gz" -C "$two_stage" zx zy
+app twolibs '{ git = "https://github.com/acme/zx", version = "v0.6.0" }'
+run "two names from the same archive" "$OPM" sync
+[ -f .opm/foreign/zx/$PLAT/static/libzx.a ] && [ -f .opm/foreign/zy/$PLAT/static/libzx.a ] && ok "both are linked" || bad "missing a library" "$(ls -la .opm/foreign 2>&1)"
+[ "$(cd .opm/foreign/zx/.. && pwd -P)" = "$(cd .opm/foreign/zy/.. && pwd -P)" ] && ok "from one installed archive" || bad "installed twice"
 
 section "local packages use their dev folder"
 rm -rf "$WORK/local"; mkdir -p "$WORK/local/zx/foreign/zx/$PLAT/static" "$WORK/devapp"
@@ -259,8 +309,23 @@ contains "warns" "foreign library \"mine\" of local/rootlib is not built"
 [ ! -e .opm/foreign ] && ok ".opm/foreign is gone with nothing in it" || bad ".opm/foreign left behind"
 run "env --flags" "$OPM" env --flags
 if printf '%s' "$OUT" | grep -q -- '-collection:foreign='; then bad "collection passed with no library"; else ok "no foreign collection without libraries"; fi
-mkdir -p native/zx
+# The warm path notices a dev folder built after the sync.
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$WORK/odin-args.log" > "$WORK/fake-odin"
+chmod +x "$WORK/fake-odin"
+: > "$WORK/odin-args.log"
+run "build before the library is built" env ODIN="$WORK/fake-odin" "$OPM" build
+file_contains "the compiler ran" "$WORK/odin-args.log" "build"
+file_lacks "no foreign collection yet" "$WORK/odin-args.log" "-collection:foreign="
+mkdir -p native/mine
+: > "$WORK/odin-args.log"
+run "build after building it" env ODIN="$WORK/fake-odin" "$OPM" build
+file_contains "the next build gets the collection" "$WORK/odin-args.log" "-collection:foreign=$WORK/rootlib/.opm/foreign"
+[ -L .opm/foreign/mine ] && ok "and the link" || bad "no link after building the dev folder"
+rm -rf native
 printf '[package]\nname = "rootlib"\n\n[foreign.zx]\ndev = "native"\n\n[dependencies]\nzx = { git = "https://github.com/acme/zx", version = "v0.1.0" }\n' > odin.toml
+fails "a name declared twice fails, even unbuilt" "$OPM" sync
+contains "explains" "foreign library \"zx\" is declared twice"
+mkdir -p native/zx
 fails "a name declared twice fails" "$OPM" sync
 contains "explains" "foreign library \"zx\" is declared twice"
 
@@ -269,7 +334,10 @@ cd "$WORK/app"
 run "sync" "$OPM" sync
 fake="$OPM_CACHE/foreign/$(printf '0%.0s' $(seq 64))"
 mkdir -p "$fake/zx"
+stale_lock="$OPM_CACHE/foreign/$(printf 'a%.0s' $(seq 64)).lock"
+touch "$stale_lock"
 run "gc --now" "$OPM" gc --now
+[ ! -e "$stale_lock" ] && ok "gc removes stale install locks" || bad "gc kept a stale install lock"
 [ -f .opm/foreign/zx/$PLAT/static/libzx.a ] && ok "gc keeps a library in use" || bad "gc removed a library in use"
 [ ! -e "$fake" ] && ok "gc removes an unused library" || bad "gc kept an unused library"
 contains "reports it" "1 foreign library"

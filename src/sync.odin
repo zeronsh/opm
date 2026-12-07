@@ -125,9 +125,10 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 		active = g
 	}
 
-	links, lok2 := foreign_links(p, &active, opts)
+	links, missing, lok2 := foreign_links(p, &active, opts)
 	if !lok2 do return {}, false
 	p.foreign_links = links
+	p.foreign_missing = missing
 	if !generate_collections(p, &active) do return {}, false
 	// A member that was once used standalone may have its own state; it must
 	// not shadow the workspace state on the warm path.
@@ -380,6 +381,8 @@ write_state :: proc(p: ^Project, g: ^Lock, cols: []Collection_Entry, targets: []
 	fingerprint_line(&b, join(p.root, VENDOR_DIR, VENDOR_INDEX))
 	for m in p.members do fingerprint_line(&b, join(m.dir, MANIFEST_FILE))
 	for dir in p.member_globs do fingerprint_line(&b, dir)
+	// A dev folder built after this sync must bring foreign:<name> in.
+	for dir in p.foreign_missing do fingerprint_line(&b, dir)
 	for pkg in g.packages {
 		if pkg.source == .Path do fingerprint_line(&b, join(pkg.path, MANIFEST_FILE))
 	}
