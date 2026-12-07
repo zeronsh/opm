@@ -32,6 +32,9 @@ jobs:
       - name: Toolchain tests
         if: runner.os != 'Windows'
         run: tests/toolchain_test.sh
+      - name: Foreign library tests
+        if: runner.os != 'Windows'
+        run: tests/foreign_test.sh
       - name: Real toolchain (official release from GitHub)
         shell: bash
         env:

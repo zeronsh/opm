@@ -22,6 +22,8 @@ Project :: struct {
 	cache:     ^Cache,
 	opm_dir:   string,
 	toolchain: Installed_Toolchain, // pinned compiler (empty: odin from PATH)
+	foreign_links: [dynamic]Foreign_Link, // .opm/foreign of the active graph
+	foreign_missing: [dynamic]string, // dev folders not built yet (watched by the state)
 }
 
 find_manifest_dir :: proc(start: string) -> (string, bool) {

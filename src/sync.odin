@@ -83,6 +83,7 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 		}
 		if !rok do return {}, false
 		if !install_graph(p, &g) do return {}, false
+		if _, fok := foreign_pin(p, &g, opts); !fok do return {}, false
 		g.inputs = inputs
 		g.toolchain = p.lock.toolchain
 		g.has_toolchain = p.lock.has_toolchain
@@ -93,6 +94,9 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 		tc_changed = true
 	} else {
 		if !install_graph(p, &p.lock) do return {}, false
+		fchanged, fok := foreign_pin(p, &p.lock, opts)
+		if !fok do return {}, false
+		tc_changed ||= fchanged
 	}
 	if tc_changed {
 		text := write_lock_string(&p.lock, p.root)
@@ -121,6 +125,10 @@ ensure_ready :: proc(p: ^Project, opts: Sync_Options) -> (active: Lock, ok: bool
 		active = g
 	}
 
+	links, missing, lok2 := foreign_links(p, &active, opts)
+	if !lok2 do return {}, false
+	p.foreign_links = links
+	p.foreign_missing = missing
 	if !generate_collections(p, &active) do return {}, false
 	// A member that was once used standalone may have its own state; it must
 	// not shadow the workspace state on the warm path.
@@ -234,6 +242,7 @@ Collection_Entry :: struct {
 compute_collections :: proc(p: ^Project, g: ^Lock) -> (cols: [dynamic]Collection_Entry, ok: bool) {
 	append(&cols, Collection_Entry{"pkg", join(p.opm_dir, "pkg"), "opm"})
 	append(&cols, Collection_Entry{"libs", join(p.opm_dir, "libs"), "opm"})
+	if len(p.foreign_links) > 0 do append(&cols, Collection_Entry{FOREIGN_COLLECTION, join(p.opm_dir, FOREIGN_COLLECTION), "opm"})
 	vendor := load_vendor(p)
 	ok = true
 	for &pkg in g.packages {
@@ -292,8 +301,10 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 	defer safe_remove_all(stage)
 	stage_pkg := join(stage, "pkg")
 	stage_libs := join(stage, "libs")
+	stage_foreign := join(stage, FOREIGN_COLLECTION)
 	os.make_directory_all(stage_pkg)
 	os.make_directory_all(stage_libs)
+	if len(p.foreign_links) > 0 do os.make_directory_all(stage_foreign)
 
 	targets: [dynamic]string
 	for &pkg in g.packages {
@@ -319,11 +330,24 @@ generate_collections :: proc(p: ^Project, g: ^Lock) -> bool {
 		}
 	}
 
-	// Swap the staged directories into place.
-	for name in ([]string{"pkg", "libs"}) {
+	for l in p.foreign_links {
+		append(&targets, l.target)
+		if !make_dir_link(l.target, join(stage_foreign, l.name)) {
+			errorf("cannot create link for foreign library %s", l.name)
+			return false
+		}
+	}
+
+	// Swap the staged directories into place (.opm/foreign only exists while
+	// some package declares a foreign library).
+	for name in ([]string{"pkg", "libs", FOREIGN_COLLECTION}) {
 		dst := join(p.opm_dir, name)
 		old := join(p.opm_dir, fmt.tprintf("old-%s-%s", name, random_suffix()))
 		if file_exists(dst) || is_link(dst) do rename_dir(dst, old)
+		if name == FOREIGN_COLLECTION && len(p.foreign_links) == 0 {
+			safe_remove_all(old)
+			continue
+		}
 		if !rename_dir(join(stage, name), dst) {
 			errorf("cannot update %s", dst)
 			return false
@@ -357,6 +381,8 @@ write_state :: proc(p: ^Project, g: ^Lock, cols: []Collection_Entry, targets: []
 	fingerprint_line(&b, join(p.root, VENDOR_DIR, VENDOR_INDEX))
 	for m in p.members do fingerprint_line(&b, join(m.dir, MANIFEST_FILE))
 	for dir in p.member_globs do fingerprint_line(&b, dir)
+	// A dev folder built after this sync must bring foreign:<name> in.
+	for dir in p.foreign_missing do fingerprint_line(&b, dir)
 	for pkg in g.packages {
 		if pkg.source == .Path do fingerprint_line(&b, join(pkg.path, MANIFEST_FILE))
 	}

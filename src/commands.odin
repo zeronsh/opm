@@ -888,6 +888,7 @@ cmd_gc :: proc(args: []string) -> int {
 	keep_objects := make(map[string]bool)
 	keep_repos := make(map[string]bool)
 	keep_toolchains := make(map[string]bool)
+	keep_foreign := make(map[string]bool)
 	projects, _ := os.read_all_directory_by_path(c.projects, context.allocator)
 	n_projects := 0
 	for e in projects {
@@ -909,6 +910,7 @@ cmd_gc :: proc(args: []string) -> int {
 				if pkg.source != .Git do continue
 				keep_objects[strings.trim_prefix(pkg.hash, "sha256-")] = true
 				keep_repos[repo_id(pkg.git)] = true
+				for e in pkg.foreign_libs do if e.sha256 != "" do keep_foreign[e.sha256[7:]] = true
 			}
 			if l.has_toolchain {
 				for _, a in l.toolchain.artifacts do if a.sha256 != "" do keep_toolchains[a.sha256[7:]] = true
@@ -926,6 +928,10 @@ cmd_gc :: proc(args: []string) -> int {
 				}
 				if strings.has_prefix(line, "e\t") {
 					dir := line[2:]
+					if fdir := foreign_cache_dir(c); strings.has_prefix(dir, fdir) {
+						rel := strings.trim_left(dir[len(fdir):], "/\\")
+						if i := strings.index_any(rel, "/\\"); i >= 0 do keep_foreign[rel[:i]] = true
+					}
 					if strings.has_prefix(dir, c.objects) {
 						rel := strings.trim_left(dir[len(c.objects):], "/\\")
 						if i := strings.index_any(rel, "/\\"); i >= 0 do rel = rel[:i]
@@ -961,6 +967,28 @@ cmd_gc :: proc(args: []string) -> int {
 			os.remove(join(c.root, "toolchains", fmt.tprintf("%s.lock", t.key)))
 		}
 	}
+	foreign_removed := 0
+	if libs, err := os.read_all_directory_by_path(foreign_cache_dir(c), context.allocator); err == nil {
+		for e in libs {
+			if time.diff(e.modification_time, time.now()) < grace do continue
+			// Install locks (<sha256>.lock, or a URL's hash before the checksum
+			// was known): no sync runs while gc holds gc.lock.
+			if e.type != .Directory {
+				if !dry && strings.has_suffix(e.name, ".lock") && !(strings.trim_suffix(e.name, ".lock") in keep_foreign) {
+					os.remove(join(foreign_cache_dir(c), e.name))
+				}
+				continue
+			}
+			if e.name in keep_foreign do continue
+			foreign_removed += 1
+			if dry {
+				fmt.printf("would remove %s (foreign library)\n", join(foreign_cache_dir(c), e.name))
+			} else {
+				safe_remove_all(join(foreign_cache_dir(c), e.name))
+				os.remove(join(foreign_cache_dir(c), fmt.tprintf("%s.lock", e.name)))
+			}
+		}
+	}
 	// Index entries pointing at removed objects, and stale staging dirs.
 	if !dry {
 		if idx, err := os.read_all_directory_by_path(c.index, context.allocator); err == nil {
@@ -990,6 +1018,6 @@ cmd_gc :: proc(args: []string) -> int {
 			}
 		}
 	}
-	status(dry ? "Would remove" : "Removed", "%d object(s), %d git mirror(s), %d toolchain(s); kept %d object(s) used by %d project(s)", removed, repos_removed, toolchains_removed, kept, n_projects)
+	status(dry ? "Would remove" : "Removed", "%d object(s), %d git mirror(s), %d toolchain(s), %d foreign librar%s; kept %d object(s) used by %d project(s)", removed, repos_removed, toolchains_removed, foreign_removed, foreign_removed == 1 ? "y" : "ies", kept, n_projects)
 	return 0
 }
