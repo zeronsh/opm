@@ -8,6 +8,7 @@ A lightweight, decentralized, Git-based package manager for [Odin](https://odin-
 - **Fast.** A warm `opm build` costs about 2–3 ms on top of the compiler (measured on macOS/arm64). It spawns no git and makes no network calls, does no resolution and hashes nothing.
 - **Offline.** After one sync, builds need neither the network nor git.
 - **Pinned compilers.** A project can pin its Odin compiler, official or a patched fork, and `opm build` installs and uses it. Nobody has to install the right Odin by hand.
+- **Foreign libraries.** A binding package can ship prebuilt native libraries from its GitHub releases. opm pins them per platform and installs this machine's, and they never run at install.
 
 ```console
 $ opm init
@@ -221,6 +222,45 @@ COPY . .
 RUN opm build --locked -out:/out/app
 ```
 
+## Foreign libraries
+
+A binding package can ship the native library its Odin code links: prebuilt archives on its own GitHub releases, one per platform. opm downloads the one for this machine and hands it to the build as the `foreign` collection, so the binding's `foreign import` names it the same way everywhere.
+
+```toml
+# odin.toml of zgx's Odin bindings
+[foreign.zgx]
+tag = "v{version}"        # the release; this is the default ({version} = the package's version)
+dev = "foreign"           # local checkouts (root, member, path, `opm link`): a folder holding zgx/
+assets = { linux-amd64 = "zgx-foreign-linux-amd64.tar.gz", linux-arm64 = "zgx-foreign-linux-arm64.tar.gz", macos-arm64 = "zgx-foreign-macos-arm64.tar.gz", macos-amd64 = "zgx-foreign-macos-amd64.tar.gz", windows-amd64 = "zgx-foreign-windows-amd64.zip" }
+```
+
+```odin
+// zgx/foreign.odin: one path for every platform, and a clear error without the library
+PLATFORM :: "macos-arm64" // built from ODIN_OS and ODIN_ARCH
+ZGX_LIB :: #config(ZGX_LIB, "foreign:zgx/" + PLATFORM + "/static/libzgx_c.a")
+when !#exists(ZGX_LIB) {
+	#panic("zgx: no " + ZGX_LIB + "; pass -collection:foreign=<folder holding zgx/>")
+}
+foreign import lib {ZGX_LIB, "system:c++" /* ... */}
+```
+
+- **Archives.** Each holds `<name>/` at its root (`zgx/macos-arm64/static/libzgx_c.a`, `…/shared/…`), so it unpacks into any folder that can serve as the collection. Platforms are opm's toolchain names: `linux-amd64`, `linux-arm64`, `macos-amd64`, `macos-arm64`, `windows-amd64`, `windows-arm64`, `freebsd-amd64`, `freebsd-arm64`. (zgx builds them in its release workflow's `foreign` job.)
+- **Lockfile.** When a package is depended on by version, `odin.lock` pins the URL and SHA-256 of every declared platform's archive beside the package, from GitHub's asset digests, so a teammate on another OS gets an equally pinned library. If a release publishes no digest, the first download is pinned and a warning says so. A branch or commit dependency needs a literal `tag`. Otherwise use a version, or `opm link` a checkout, which uses `dev`.
+
+  ```toml
+  [[package]]
+  module = "github.com/zeronsh/zgx/bindings/odin"
+  …
+  foreign = [
+    { name = "zgx", tag = "v0.3.0", platform = "linux-amd64", url = "https://github.com/zeronsh/zgx/releases/download/v0.3.0/zgx-foreign-linux-amd64.tar.gz", sha256 = "sha256-…" },
+    …
+  ]
+  ```
+- **Installation.** Only this platform's archive is downloaded. It is verified against the lock, extracted by opm's own extractor (as compiler archives are), and renamed into `~/.cache/opm/foreign/<sha256>/`, which is read-only and shared by projects. `.opm/foreign/<name>` links to it, and builds get `-collection:foreign=.opm/foreign`, as does `opm env --flags/--json/--ols`. Warm builds make no network calls, `--offline` works once it is installed, and `opm gc` removes archives no project uses.
+- **Local packages.** The root, members, path dependencies and linked checkouts use their `dev` folder instead of a release (built by the package's own script). A folder that doesn't exist yet only warns: the binding's `#panic` says what is missing.
+- **Without opm.** Unpack a release archive (or build the library) into any folder and pass `-collection:foreign=<folder>`.
+- **Names are global.** Two packages declaring the same name are an error, as for collections.
+
 ## Storage
 
 ```text
@@ -229,6 +269,7 @@ RUN opm build --locked -out:/out/app
 ├── objects/<sha256>/<pkg>/  immutable, read-only package snapshots
 ├── index/                   (commit, subdir) → content hash
 ├── toolchains/<sha256>/dist/ installed compilers (read-only)
+├── foreign/<sha256>/<name>/ installed foreign libraries (read-only)
 ├── projects/                registered projects (used by `opm gc`)
 └── tmp/                     staging; entries are renamed into place atomically
 
@@ -238,6 +279,7 @@ project/
 ├── .opm/                    generated, self-ignoring
 │   ├── pkg/github.com/…     → links into the cache (the `pkg` collection)
 │   ├── libs/<alias>         → links into the cache (the `libs` collection)
+│   ├── foreign/<name>       → foreign libraries (the `foreign` collection, when any package declares one)
 │   ├── links.toml           local `opm link` overrides (never committed)
 │   └── state                warm-build fingerprint + compiler flags
 └── src/
@@ -305,6 +347,7 @@ Private repositories work through your existing git setup: SSH keys, `ssh-agent`
 - **Credentials.** URLs are redacted in all output. `GITHUB_TOKEN` is passed to curl through a private header file, never on a command line, and only to `api.github.com`.
 - **Generated state is authenticated.** `.opm/state` decides which compiler the warm path runs, so it must carry a per-user secret key stored in the cache (`state-key`, mode 0600). A state file committed to a repository is ignored, and a pinned compiler must live in the cache's toolchain store.
 - **Compilers.** Only the root project picks a compiler, non-official sources need explicit trust, and archives are checksum-verified and safely extracted (see *Toolchains*).
+- **Foreign libraries.** Nothing in a library archive runs at install. It runs when the program linking it runs, like any dependency's code. A manifest names asset files, never URLs: they come only from the package's own GitHub releases, and each download is checked against `odin.lock` and extracted with the same checks as compiler archives. Publish them as [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases) so an asset can't be swapped under a tag.
 
 ## Performance
 
@@ -320,6 +363,7 @@ $ odin test tests/unit -define:ODIN_TEST_TRACK_MEMORY=false
 $ tests/e2e.sh    # needs git + odin; builds real projects against local git fixtures
 $ tests/install_test.sh   # install.sh + `opm upgrade` against a local fake release server
 $ tests/toolchain_test.sh # toolchains against a fake GitHub API (incl. malicious archives)
+$ tests/foreign_test.sh   # foreign libraries against a fake GitHub API (links a real C library with cc)
 ```
 
 Releasing opm: push a `vX.Y.Z` tag. `.github/workflows/release.yml` builds
@@ -335,4 +379,5 @@ then publishes them with a `checksums.txt` as a GitHub release.
 - Nested module paths (depending on both `a/b` and `a/b/c`) are rejected.
 - The `opm` CLI shells out to `git`; there is no built-in git implementation yet.
 - Toolchains come from GitHub releases only. Building a compiler fork from source, and letting libraries declare which compiler versions they support, are not implemented yet.
+- Foreign libraries: shared libraries (`shared/`) are not copied beside a build's output, so a program linking one dynamically needs it placed by hand (static linking, the usual default, needs nothing). `opm vendor` does not vendor foreign archives, and `opm verify` does not re-hash installed ones (each download is checked against the lock before it is unpacked).
 - There is no official macOS/Intel Odin build, so `[toolchain]` with official releases does not work there (use `ODIN=...`).

@@ -402,3 +402,76 @@ toolchain_specs :: proc(t: ^testing.T) {
 	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "https://github.com/odin-lang/Odin/releases/download/../../../evil/x.tgz"), "traversal")
 	testing.expect(t, !opm.artifact_url_ok(opm.OFFICIAL_TOOLCHAIN, "http://github.com/odin-lang/Odin/releases/download/x/odin.tar.gz"), "plain http")
 }
+
+@(test)
+foreign_manifest :: proc(t: ^testing.T) {
+	src := `[foreign.zgx]
+tag = "v{version}"
+dev = "./foreign/"
+assets = { macos-arm64 = "zgx-foreign-macos-arm64.tar.gz", windows-amd64 = "zgx-foreign-windows-amd64.zip" }
+`
+	// A remote manifest may declare foreign libraries: they are data.
+	m, ok := opm.parse_manifest(src, "remote", "")
+	testing.expect(t, ok)
+	if !ok do return
+	testing.expect_value(t, len(m.foreign_libs), 1)
+	f := m.foreign_libs[0]
+	testing.expect_value(t, f.name, "zgx")
+	testing.expect_value(t, f.dev, "foreign")
+	testing.expect_value(t, f.tag, "v{version}")
+	testing.expect_value(t, len(f.assets), 2)
+	testing.expect_value(t, f.assets["windows-amd64"], "zgx-foreign-windows-amd64.zip")
+
+	bads := []string {
+		"[foreign.zgx]\nassets = { plan9-amd64 = \"x.tar.gz\" }",
+		"[foreign.zgx]\nassets = { linux-amd64 = \"../x.tar.gz\" }",
+		"[foreign.zgx]\nassets = { linux-amd64 = \"https://evil.example/x.tar.gz\" }",
+		"[foreign.zgx]\nurl = \"https://evil.example/x.tar.gz\"",
+		"[foreign.zgx]\ndev = \"../outside\"",
+		"[foreign.zgx]\ntag = \"v{version}/../x\"\ndev = \"f\"",
+		"[foreign.\"bad-name\"]\ndev = \"f\"",
+		"[foreign.zgx]\ntag = \"v1\"",
+		"[foreign]\nzgx = \"x\"",
+		"foreign = 1",
+		"[collections]\nforeign = \"src\"",
+	}
+	for b in bads {
+		_, bok := opm.parse_manifest(b, "bad", "/proj")
+		testing.expectf(t, !bok, "expected failure: %s", b)
+	}
+}
+
+@(test)
+foreign_lock_round_trip :: proc(t: ^testing.T) {
+	src := `version = 1
+inputs = "x"
+
+[[package]]
+module = "github.com/zeronsh/zgx/bindings/odin"
+source = "git"
+git = "https://github.com/zeronsh/zgx"
+subdir = "bindings/odin"
+version = "v0.3.0"
+commit = "0123456789abcdef0123456789abcdef01234567"
+hash = "sha256-0000000000000000000000000000000000000000000000000000000000000000"
+foreign = [
+  { name = "zgx", tag = "v0.3.0", platform = "macos-arm64", url = "https://github.com/zeronsh/zgx/releases/download/v0.3.0/zgx-foreign-macos-arm64.tar.gz", sha256 = "sha256-1111111111111111111111111111111111111111111111111111111111111111" },
+  { name = "zgx", tag = "v0.3.0", platform = "linux-amd64", url = "https://github.com/zeronsh/zgx/releases/download/v0.3.0/zgx-foreign-linux-amd64.tar.gz" },
+]
+`
+	l, ok := opm.parse_lock(src, "/proj", "odin.lock")
+	testing.expect(t, ok)
+	if !ok do return
+	testing.expect_value(t, len(l.packages[0].foreign_libs), 2)
+	out := opm.write_lock_string(&l, "/proj")
+	// Sorted by name then platform, and parsed back the same.
+	testing.expect(t, strings.index(out, "linux-amd64") < strings.index(out, "macos-arm64"))
+	l2, ok2 := opm.parse_lock(out, "/proj", "odin.lock")
+	testing.expect(t, ok2)
+	testing.expect_value(t, opm.write_lock_string(&l2, "/proj"), out)
+
+	// A URL outside the package's own releases is refused.
+	bad, _ := strings.replace(src, "https://github.com/zeronsh/zgx/releases/download/v0.3.0/zgx-foreign-linux-amd64", "https://github.com/evil/zgx/releases/download/v0.3.0/zgx-foreign-linux-amd64", 1)
+	_, bok := opm.parse_lock(bad, "/proj", "odin.lock")
+	testing.expect(t, !bok)
+}

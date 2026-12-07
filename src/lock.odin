@@ -36,6 +36,7 @@ Lock_Package :: struct {
 	aliases:     [dynamic]string,
 	deps:        [dynamic]string,
 	collections: [dynamic]Collection,
+	foreign_libs: [dynamic]Foreign_Entry, // git packages: pinned release archives
 	linked:      bool, // overridden by `opm link` (never written to odin.lock)
 }
 
@@ -161,6 +162,9 @@ parse_lock :: proc(text: string, root_dir: string, label: string) -> (l: Lock, o
 				if is_identifier(c.name) && (c.path == "." || is_safe_relpath(c.path)) do append(&p.collections, c)
 			}
 		}
+		if a, has_f := toml_get_array(pt, "foreign"); has_f && p.source == .Git {
+			if !parse_lock_foreign(a, &p, label) do return l, false
+		}
 		append(&l.packages, p)
 	}
 	return l, true
@@ -177,6 +181,10 @@ sort_lock :: proc(l: ^Lock) {
 		slice.sort(p.deps[:])
 		slice.sort(p.aliases[:])
 		slice.sort_by(p.collections[:], proc(a, b: Collection) -> bool {return a.name < b.name})
+		slice.sort_by(p.foreign_libs[:], proc(a, b: Foreign_Entry) -> bool {
+			if a.name != b.name do return a.name < b.name
+			return a.platform < b.platform
+		})
 	}
 }
 
@@ -234,6 +242,7 @@ write_lock_string :: proc(l: ^Lock, root_dir: string) -> string {
 			}
 			strings.write_string(&b, "]\n")
 		}
+		if p.source == .Git do write_lock_foreign(&b, p.foreign_libs[:])
 	}
 	if l.has_toolchain do write_lock_toolchain(&b, &l.toolchain)
 	return strings.to_string(b)

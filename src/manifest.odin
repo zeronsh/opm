@@ -52,10 +52,11 @@ Manifest :: struct {
 	members:     [dynamic]string,
 	workspace:   bool,
 	toolchain:   Toolchain_Spec, // honoured for the root project only
+	foreign_libs: [dynamic]Foreign_Spec,
 	text:        string,
 }
 
-RESERVED_COLLECTIONS :: [?]string{"core", "base", "vendor", "pkg", "libs"}
+RESERVED_COLLECTIONS :: [?]string{"core", "base", "vendor", "pkg", "libs", "foreign"}
 
 // parse_manifest parses odin.toml. `dir` is the package directory for local
 // packages, or "" for manifests read from a git snapshot (remote packages may
@@ -134,6 +135,8 @@ parse_manifest :: proc(text: string, label: string, dir: string) -> (m: Manifest
 			append(&m.collections, Collection{name, rel})
 		}
 	}
+
+	m.foreign_libs = parse_foreign(root, label) or_return
 
 	if b, has := toml_get_table(root, "build"); has {
 		if s, has_s := toml_get_string(b, "src"); has_s {
